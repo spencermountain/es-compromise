@@ -11,6 +11,11 @@ import { subjects, tenses, persons } from '../preTagger/compute/3rd-pass/homogra
 
 // is it a plural?
 const articles = { el: false, un: false, una: false, unos: true, unas: true, la: false, los: true, las: true }
+// 'este libro', 'esas botas' - a demonstrative can be a subject too, like 'él' - 'este come mucho'
+const demonstratives = { este: false, esta: false, estos: true, estas: true, ese: false, esa: false, esos: true, esas: true, aquel: false, aquella: false, aquellos: true, aquellas: true }
+// .. and these are only ever before a noun - 'cada cambio', 'ningún trabajo'
+const quantifiers = { cada: false, algún: false, ningún: false, cualquier: false }
+Object.assign(articles, demonstratives, quantifiers)
 const clitics = new Set(['la', 'los', 'las', 'lo'])
 // feminine nouns in '-o'
 const femaleO = new Set(['mano', 'foto', 'moto', 'radio', 'modelo'])
@@ -82,9 +87,15 @@ const tagArticles = function (view) {
       const prev = terms[i - 1]
       const before = prev && !hasPunct(prev) ? getStr(prev) : ''
       // 'el baile', 'un viaje', 'del hecho' - but 'el' may be 'él', before its own verb-form - 'el tiene'
-      const isEl = art === 'el'
-      if (!clitics.has(art) && !(isEl && has(term, 'ThirdPerson'))) {
+      const isDemonstrative = demonstratives.hasOwnProperty(art)
+      const isEl = art === 'el' || isDemonstrative
+      const isThird = has(term, 'ThirdPerson') || (isDemonstrative && has(term, 'ThirdPersonPlural'))
+      if (!clitics.has(art) && !(isEl && isThird)) {
         return 'Noun'
+      }
+      // 'estos trabajan' - but 'estos jóvenes'
+      if (isDemonstrative && has(term, 'ThirdPersonPlural')) {
+        return isKnown(str) ? 'Noun' : 'Verb'
       }
       // 'la mujer', 'los vestidos', 'los cuadernos' - and 'en la cuenta', 'pago la cuenta'
       const isObject = before && (has(prev, 'Preposition') || has(prev, 'Verb'))

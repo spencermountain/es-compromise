@@ -21,21 +21,13 @@ export default [
   'sobre',//	on (top of), over, above, about, upon
   'tras',//	after (later in time / in search of), behind (on the other side of)
 
-  'además de',// as well as, in addition to, besides
+  // ('antes de', 'alrededor de' and 'además de' are an adverb and a preposition, like 'cerca de' is)
   'al lado de',//	beside
-  'alrededor de',//	around, about
-  'antes de',//, de',//lante de',//	before
   'a pesar de',//	despite
-  'cerca de',//	near, close(to)
   'con respecto a',// in respect of
   'de acuerdo con',// in accordance with
-  'debajo de',//	under, underneath
-  'delante de',// in front of
-  'dentro de',// in, inside, into, within
-  'encima de',//	on(top of), above, over
   'frente a',//	opposite, towards
   'frente de',//	opposite, towards
-  'fuera de',//, a excepción de',//	except for, apart from
   'junto a',//	next to, right by, near
 
 ]

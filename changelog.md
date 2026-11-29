@@ -1,4 +1,4 @@
-### Unreleased
+### 0.4.0 [Nov 2026]
 
 - **[breaking]** - `nlp.TypedPlugin` type is removed
 - **[change]** - typescript types rewritten from the real api - core `View` types now come from `compromise`, and the document type is `EsView`

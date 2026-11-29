@@ -54,4 +54,8 @@ export default [
   "tanta",
   "tantos",
   "tantas",
+  "demasiada",
+  "demasiados",
+  "demasiadas",
+  "bastantes",
 ]

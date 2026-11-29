@@ -189,7 +189,7 @@ test('match:', function (t) {
     ['vino', '#Noun'], // wine
     ['mago', '#Noun'], // wizard
     ['año', '#Noun'], // year
-    ['ayer', '#Adverb'], // yesterday
+    ['ayer', '#Date'], // yesterday
     ['agregar', '#Verb'], //add
     ['promedio', '#Adjective'], //average
     ['quiebra', '#Noun'], //bankruptcy
@@ -219,7 +219,7 @@ test('match:', function (t) {
     ['encabezado', '#Noun'], //heading
     ['encabezado', '#Noun'], //headline
     ['agujero', '#Noun'], //hole
-    ['hambre', '#Adjective'], //hungry
+    ['hambre', '#Noun'], //hunger
     ['incentivo', '#Noun'], //incentive
     ['pulgada', '#Noun'], //inch
     ['niño', '#Noun'], //kid
@@ -264,7 +264,7 @@ test('match:', function (t) {
     ['desvelar', '#Verb'], //unveil
     ['vegetal', '#Noun'], //vegetable
     ['debil', '#Adjective'], //weak
-    ['encima', '#Adjective'], //above
+    ['encima', '#Adverb'], //above
     ['agregar', '#Verb'], //add
     ['enmendar', '#Verb'], //amend
     ['enojado', '#Adjective'], //angry
@@ -334,7 +334,7 @@ test('match:', function (t) {
     ['sobreviviente', '#Noun'], //survival
     ['testificar', '#Verb'], //testify
     ['prosperando', '#Adjective'], //thriving
-    ['hoy', '#Adverb'], //today
+    ['hoy', '#Date'], //today
     ['desencadenar', '#Verb'], //trigger
     ['socavar', '#Verb'], //undermine
     ['descargar', '#Verb'], //unload
@@ -361,14 +361,14 @@ test('match:', function (t) {
     [`No trabaja.`, '#Negative #Verb'], //(He does not work.)
     [
       `No saldré hasta mañana por la tarde.`,
-      '#Negative #Verb #Preposition #Noun #Preposition #Determiner #Noun'
+      '#Negative #Verb #Preposition #Date #Preposition #Determiner #Noun'
     ], //(I will not leave until tomorrow afternoon.)
     [`Puedo nadar.`, '#Auxiliary #Verb'], //(I can swim.)
     [
       `Los que pararon de fumar tuvieron un incremento de peso.`,
       'los que #Auxiliary de #Verb #Verb #Determiner . #Preposition #Noun'
     ], //(Those who quit smoking gained weight.)
-    [`Suelo manejar rápido.`, '#Auxiliary #Verb #Adjective'], //(I usually drive fast.)
+    [`Suelo manejar rápido.`, '#Auxiliary #Verb #Adverb'], //(I usually drive fast.)
 
     ['Ella nunca corre.', '#Pronoun #Negative #PresentTense'],
     // contractions

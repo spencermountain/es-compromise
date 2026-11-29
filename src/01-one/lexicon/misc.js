@@ -24,7 +24,9 @@ const lex = {
   'cuánta': 'QuestionWord',
   'cuántos': 'QuestionWord',
   'cuántas': 'QuestionWord',
-  'por qué': 'QuestionWord',
+  // ('por qué' is a preposition and 'qué' - there is no entry for the pair)
+  'adónde': 'QuestionWord',
+  'a dónde': 'QuestionWord',
 
   lo: 'Pronoun',
   algo: 'Pronoun',
