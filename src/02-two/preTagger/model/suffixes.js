@@ -19,7 +19,7 @@ export default [
   {
     // two-letter suffixes
     al: jj,
-    ño: jj,
+    // ño: jj, - 'otoño', 'dueño', 'puño' are nouns - see leño/reño/teño below
     // no: jj,
     // do: vb,
     // ar: vb,
@@ -43,7 +43,7 @@ export default [
     ita: jj,
     izo: jj,
     cto: jj,
-    ana: jj,
+    // ana: jj, - 'semana', 'ventana', 'manzana' - see iana/cana below
     eos: jj,
     // ado: vb,
     // ndo: first, - 'ando'/'endo' gerund rules cover this
@@ -90,7 +90,7 @@ export default [
     íaco: jj,
     áceo: jj,
     áneo: jj,
-    icio: jj,
+    icio: nn, // edificio, servicio, ejercicio
     culo: jj,
     aria: jj,
     bles: jj,
@@ -103,7 +103,7 @@ export default [
     osas: jj,
     ales: jj,
     iles: jj,
-    anos: jj,
+    // anos: jj, - 'hermanos', 'veranos'
     osos: jj,
     'ción': nn,
     idad: nn,
@@ -140,12 +140,17 @@ export default [
     ario: jj,
     orio: jj,
     iano: jj,
-    dero: jj,
+    dero: nn, // panadero, fregadero
     fero: jj,
     jero: jj,
     lero: jj,
-    nero: jj,
-    tero: jj,
+    nero: nn, // cocinero, jardinero, marinero
+    tero: nn, // cartero, carpintero, zapatero
+    iana: jj,
+    cana: jj,
+    leño: jj, // madrileño, brasileño
+    reño: jj,
+    teño: jj,
     ares: pl, // lugares, hogares
     ores: pl, // profesores, flores
     rios: jj,
@@ -156,6 +161,8 @@ export default [
     mente: rb,
     ísimo: jj,
     icano: jj,
+    ianos: jj,
+    canos: jj,
     ntino: jj,
     tivas: jj,
     andés: jj,

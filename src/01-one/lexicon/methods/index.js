@@ -19,12 +19,14 @@ import {
   fromSubjunctive,
   fromImperative
 } from './verbs/toRoot.js'
-import { toPlural, toSingular, all as allNoun } from './nouns/index.js'
+import { toPlural, fromPlural, all as allNoun } from './nouns/index.js'
 import toMasculine from './nouns/toMasculine.js'
+import { takesEl } from './nouns/rules.js'
 import adjective from './adjectives/index.js'
 import { fromGerund, toGerund } from './verbs/gerund.js'
 import { fromPerfecto, toPerfecto } from './verbs/perfecto.js'
 import { toReflexive, stripReflexive } from './verbs/reflexive.js'
+import { table, findHits, candidates, lookup } from './verbs/lookup.js'
 
 export default {
   verb: {
@@ -50,12 +52,18 @@ export default {
     toPerfecto,
     toReflexive,
     stripReflexive,
+    table,
+    findHits,
+    candidates,
+    lookup,
     all: allVerb
   },
   noun: {
     toPlural,
-    toSingular,
+    fromPlural,
+    toSingular: fromPlural,
     toMasculine,
+    takesEl,
     all: allNoun
   },
   adjective

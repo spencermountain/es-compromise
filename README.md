@@ -56,6 +56,14 @@ doc.match('#Verb').out('array')
 // [ 'Tengo', 'bailar' ]
 ```
 
+### Documentación
+
+- [Introducción](./docs/index.md)
+- [Conjunto de etiquetas](./docs/tagset.md)
+- [Sintaxis de patrones](./docs/match.md)
+- [API](./docs/api.md)
+- [Contribuir](./docs/contributing.md)
+
 <!-- spacer -->
 <img height="15px" src="https://user-images.githubusercontent.com/399657/68221862-17ceb980-ffb8-11e9-87d4-7b30b6488f16.png"/>
 
@@ -194,7 +202,6 @@ _(match methods use the [match-syntax](https://docs.compromise.cool/compromise-m
 _(these methods are on the main `nlp` object)_
 
 - **[nlp.tokenize(str)](https://observablehq.com/@spencermountain/compromise-tokenization)** - parse text without running POS-tagging
-- **[nlp.lazy(str, match)](https://observablehq.com/@spencermountain/compromise-performance)** - scan through a text with minimal analysis
 - **[nlp.plugin({})](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - mix in a compromise-plugin
 - **[nlp.parseMatch(str)](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - pre-parse any match statements into json
 - **[nlp.world()](https://observablehq.com/@spencermountain/compromise-constructor-methods)** - grab or change library internals
@@ -230,7 +237,7 @@ puede analizar números escritos o numéricos
 let doc = nlp('tengo cuarenta dolares')
 doc.numbers().minus(50)
 doc.text()
-// tengo moins diez dolares
+// tengo menos diez dolares
 ```
 
 <div align="right">
@@ -257,6 +264,27 @@ doc.has('{tirar} nuestros {zapato}')
 <!-- spacer -->
 <img height="85px" src="https://user-images.githubusercontent.com/399657/68221862-17ceb980-ffb8-11e9-87d4-7b30b6488f16.png"/>
 
+
+### Tiempos verbales
+puede cambiar el tiempo de los verbos, manteniendo la persona
+```js
+let doc = nlp('yo hablo español y ella come pan')
+doc.verbs().toPastTense()
+doc.text()
+// 'yo hablé español y ella comió pan'
+
+doc.verbs().toFutureTense()
+doc.text()
+// 'yo hablaré español y ella comerá pan'
+
+doc.verbs().toPresentTense()
+doc.text()
+// 'yo hablo español y ella come pan'
+```
+`.toPastTense()` usa el pretérito - los verbos en imperfecto o en pretérito perfecto ya están en pasado, y no cambian.
+
+<!-- spacer -->
+<img height="85px" src="https://user-images.githubusercontent.com/399657/68221862-17ceb980-ffb8-11e9-87d4-7b30b6488f16.png"/>
 
 ### Contribuyendo
 únete para ayudar! - please join to help!

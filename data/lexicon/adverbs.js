@@ -160,5 +160,24 @@ export default [
   "estrechamente",
   "allá",
   "sucesivamente",
-
+  "pronto",
+  "temprano",
+  "despacio",
+  "deprisa",
+  "enseguida",
+  "debajo",
+  "detrás",
+  "encima",
+  "enfrente",
+  "adentro",
+  "afuera",
+  // diminutives
+  "despacito",
+  "cerquita",
+  "ahorita",
+  "tempranito",
+  "prontito",
+  "lueguito",
+  // 'alrededor de la mesa'
+  "alrededor",
 ]

@@ -12,7 +12,9 @@ import auxiliaries from './verbs/auxiliaries.js'
 import modals from './verbs/modals.js'
 import copulas from './verbs/copula.js'
 
+import expressions from './expressions.js'
 import months from './dates/months.js'
+import relativeDates from './dates/relative.js'
 import weekdays from './dates/weekdays.js'
 
 import cardinals from './numbers/cardinals.js'
@@ -39,6 +41,8 @@ import regions from './places/regions.js'
 const data = [
 
   [conjunctions, 'Conjunction'],
+  [expressions, 'Expression'],
+  [relativeDates, 'Date'],
   [determiners, 'Determiner'],
   [prepositions, 'Preposition'],
   [pronouns, 'Pronoun'],

@@ -52,20 +52,18 @@
 
   // wrappers for loops in javascript arrays
 
+  // call the callback with a one-match view
+  const wrap$3 = (view, cb) => (ptr, i) => cb(view.update([ptr]), i);
+
   const forEach = function (cb) {
-    const ptrs = this.fullPointer;
-    ptrs.forEach((ptr, i) => {
-      const view = this.update([ptr]);
-      cb(view, i);
-    });
+    this.fullPointer.forEach(wrap$3(this, cb));
     return this
   };
 
   const map = function (cb, empty) {
-    const ptrs = this.fullPointer;
-    const res = ptrs.map((ptr, i) => {
-      const view = this.update([ptr]);
-      const out = cb(view, i);
+    const run = wrap$3(this, cb);
+    const res = this.fullPointer.map((ptr, i) => {
+      const out = run(ptr, i);
       // if we returned nothing, return a view
       if (out === undefined) {
         return this.none()
@@ -96,30 +94,19 @@
   };
 
   const filter = function (cb) {
-    let ptrs = this.fullPointer;
-    ptrs = ptrs.filter((ptr, i) => {
-      const view = this.update([ptr]);
-      return cb(view, i)
-    });
-    const res = this.update(ptrs);
-    return res
+    return this.update(this.fullPointer.filter(wrap$3(this, cb)))
   };
 
-  const find = function (cb) {
-    const ptrs = this.fullPointer;
-    const found = ptrs.find((ptr, i) => {
-      const view = this.update([ptr]);
-      return cb(view, i)
-    });
+  const find$6 = function (cb) {
+    const found = this.fullPointer.find(wrap$3(this, cb));
+    if (found === undefined) {
+      return this.update([])
+    }
     return this.update([found])
   };
 
-  const some = function (cb) {
-    const ptrs = this.fullPointer;
-    return ptrs.some((ptr, i) => {
-      const view = this.update([ptr]);
-      return cb(view, i)
-    })
+  const some$1 = function (cb) {
+    return this.fullPointer.some(wrap$3(this, cb))
   };
 
   const random = function (n = 1) {
@@ -133,7 +120,22 @@
     ptrs = ptrs.slice(r, r + n);
     return this.update(ptrs)
   };
-  var loops = { forEach, map, filter, find, some, random };
+  var loops = { forEach, map, filter, find: find$6, some: some$1, random };
+
+  // small helpers shared by the View class and its methods
+
+  // the pointer, or one per sentence for a full document
+  const rawPointer = view => view.pointer || view.docs.map((_d, n) => [n]);
+
+  // tag new terms, if the tagger is loaded
+  const retag = function (view, computes) {
+    view.compute([...computes, 'freeze', 'lexicon']);
+    if (view.world.compute.preTagger) {
+      view.compute('preTagger');
+    }
+    view.compute('unfreeze');
+    return view
+  };
 
   const utils = {
     /** */
@@ -170,10 +172,7 @@
     },
     /** */
     eq: function (n) {
-      let ptr = this.pointer;
-      if (!ptr) {
-        ptr = this.docs.map((_doc, i) => [i]);
-      }
+      const ptr = rawPointer(this);
       if (ptr[n]) {
         return this.update([ptr[n]])
       }
@@ -201,9 +200,7 @@
 
     /** */
     slice: function (min, max) {
-      let pntrs = this.pointer || this.docs.map((_o, n) => [n]);
-      pntrs = pntrs.slice(min, max);
-      return this.update(pntrs)
+      return this.update(rawPointer(this).slice(min, max))
     },
 
     /** return a view of the entire document */
@@ -227,17 +224,11 @@
       }
       const aPtr = this.fullPointer;
       const bPtr = b.fullPointer;
-      if (!aPtr.length === bPtr.length) {
+      if (aPtr.length !== bPtr.length) {
         return false
       }
-      // ensure pointers are the same
-      return aPtr.every((ptr, i) => {
-        if (!bPtr[i]) {
-          return false
-        }
-        // ensure [n, start, end] are all the same
-        return ptr[0] === bPtr[i][0] && ptr[1] === bPtr[i][1] && ptr[2] === bPtr[i][2]
-      })
+      // ensure [n, start, end] are all the same
+      return aPtr.every((ptr, i) => bPtr[i] && ptr[0] === bPtr[i][0] && ptr[1] === bPtr[i][1] && ptr[2] === bPtr[i][2])
     },
 
     /** how many seperate terms does the document have? */
@@ -307,7 +298,6 @@
         ['world', tmpWrld],
         ['_groups', groups],
         ['_cache', null],
-        ['viewType', 'View'],
       ];
       props.forEach(a => {
         Object.defineProperty(this, a[0], {
@@ -401,12 +391,7 @@
       const document = methods.one.tokenize.fromString(input, this.world);
       const doc = new View(document);
       doc.world = this.world;
-      doc.compute(['normal', 'freeze', 'lexicon']);
-      if (this.world.compute.preTagger) {
-        doc.compute('preTagger');
-      }
-      doc.compute('unfreeze');
-      return doc
+      return retag(doc, ['normal'])
     }
     clone() {
       // clone the whole document
@@ -426,10 +411,12 @@
     }
   }
   Object.assign(View.prototype, methods$n);
+  // subclasses set their own name on their prototype
+  View.prototype.viewType = 'View';
 
-  var version$1 = '14.19.0';
+  var version$1 = '14.21.0';
 
-  const isObject$6 = function (item) {
+  const isObject$2 = function (item) {
     return item && typeof item === 'object' && !Array.isArray(item)
   };
 
@@ -437,17 +424,22 @@
 
   // recursive merge of objects
   function mergeDeep(model, plugin) {
-    if (isObject$6(plugin)) {
+    if (isObject$2(plugin)) {
       for (const key in plugin) {
         // prevent prototype pollution
         if (isUnsafeKey(key)) {
           continue
         }
-        if (isObject$6(plugin[key])) {
-          if (!model[key]) Object.assign(model, { [key]: {} });
+        if (isObject$2(plugin[key])) {
+          if (!model[key]) {
+            model[key] = {};
+          }
           mergeDeep(model[key], plugin[key]); //recursion
+        } else if (Array.isArray(plugin[key]) && Array.isArray(model[key])) {
+          // a list, like model.one.contractions, is added to - not replaced
+          model[key] = model[key].concat(plugin[key]);
         } else {
-          Object.assign(model, { [key]: plugin[key] });
+          model[key] = plugin[key];
         }
       }
     }
@@ -466,51 +458,30 @@
     return model
   }
 
+  // verb forms, then adjective forms
+  const irregularForms = [
+    ['pastTense', 'Past'],
+    ['presentTense', 'Present'],
+    ['gerund', 'Gerund'],
+    ['comparative', 'Comparative'],
+    ['superlative', 'Superlative'],
+  ];
+
   const addIrregulars = function (model, conj) {
     const m = model.two.models || {};
     Object.keys(conj).forEach(k => {
-      // verb forms
-      if (conj[k].pastTense) {
-        if (m.toPast) {
-          m.toPast.ex[k] = conj[k].pastTense;
+      irregularForms.forEach(([prop, name]) => {
+        const form = conj[k][prop];
+        if (!form) {
+          return
         }
-        if (m.fromPast) {
-          m.fromPast.ex[conj[k].pastTense] = k;
+        if (m['to' + name]) {
+          m['to' + name].ex[k] = form;
         }
-      }
-      if (conj[k].presentTense) {
-        if (m.toPresent) {
-          m.toPresent.ex[k] = conj[k].presentTense;
+        if (m['from' + name]) {
+          m['from' + name].ex[form] = k;
         }
-        if (m.fromPresent) {
-          m.fromPresent.ex[conj[k].presentTense] = k;
-        }
-      }
-      if (conj[k].gerund) {
-        if (m.toGerund) {
-          m.toGerund.ex[k] = conj[k].gerund;
-        }
-        if (m.fromGerund) {
-          m.fromGerund.ex[conj[k].gerund] = k;
-        }
-      }
-      // adjective forms
-      if (conj[k].comparative) {
-        if (m.toComparative) {
-          m.toComparative.ex[k] = conj[k].comparative;
-        }
-        if (m.fromComparative) {
-          m.fromComparative.ex[conj[k].comparative] = k;
-        }
-      }
-      if (conj[k].superlative) {
-        if (m.toSuperlative) {
-          m.toSuperlative.ex[k] = conj[k].superlative;
-        }
-        if (m.fromSuperlative) {
-          m.fromSuperlative.ex[conj[k].superlative] = k;
-        }
-      }
+      });
     });
   };
 
@@ -538,6 +509,10 @@
     if (hooks) {
       world.hooks = hooks.concat(plugin.hooks || []);
     }
+    // Notify plugins when replacement creates new terms.
+    if (plugin.onReplace) {
+      methods.one.onReplace = (methods.one.onReplace || []).concat(plugin.onReplace);
+    }
     // assign new class methods
     if (plugin.api) {
       plugin.api(View);
@@ -559,27 +534,26 @@
     }
   };
 
-  // Shared CLI colors and styles.
-  const color = code => s => '\x1b[' + code + 'm' + s + '\x1b[0m';
+  // Shared CLI colors and styles. Plain text when NO_COLOR is set, as the convention asks
+  const off = typeof process !== 'undefined' && Object.hasOwn(process.env || {}, 'NO_COLOR');
+  const color = code => s => (off ? s : '\x1b[' + code + 'm' + s + '\x1b[0m');
 
   const green = color(32);
   const red = color(31);
   const blue = color(34);
-  const magenta = color(35);
   const cyan = color(36);
   const yellow = color(33);
-  const black = color(30);
-  const white = color(37);
+  // used by name, from the tagset colors
+  const magenta = color(35);
   const dim = color(2);
   const i$1 = color(3);
   const b = color(1);
   const ul = color(4);
   const grey = color(90);
 
-  var cli$1 = /*#__PURE__*/Object.freeze({
+  var cli = /*#__PURE__*/Object.freeze({
     __proto__: null,
     b: b,
-    black: black,
     blue: blue,
     cyan: cyan,
     dim: dim,
@@ -589,16 +563,15 @@
     magenta: magenta,
     red: red,
     ul: ul,
-    white: white,
     yellow: yellow
   });
 
   const env = globalThis.process?.env ?? globalThis.env ?? {};
-  const debug$3 = { tags: Boolean(env.DEBUG_TAGS) };
+  const debug$2 = { tags: Boolean(env.DEBUG_TAGS) };
 
   // Capture only the requested terms, and only while tracing.
-  const before$1 = term => {
-    if (debug$3.tags && (!debug$3.word || debug$3.word === (term.normal || term.text || term.implicit || '').toLowerCase())) {
+  const before$3 = term => {
+    if (debug$2.tags && (!debug$2.word || debug$2.word === (term.normal || term.text || term.implicit || '').toLowerCase())) {
       return [...term.tags]
     }
     return null
@@ -616,11 +589,11 @@
     }
     const text = term.text || term.implicit || '';
     const index = term.index?.join(':') || '?';
-    const prefix = debug$3.prefix || '   ';
-    if (debug$3.rule !== reason) {
-      const headingPrefix = debug$3.prefix ? prefix.replace('│  ', '│ ') : '  ';
-      console.log(`${headingPrefix}${dim(white((reason || 'tag change') + ':'))}`); // eslint-disable-line no-console
-      debug$3.rule = reason;
+    const prefix = debug$2.prefix || '   ';
+    if (debug$2.rule !== reason) {
+      const headingPrefix = debug$2.prefix ? prefix.replace('│  ', '│ ') : '  ';
+      console.log(`${headingPrefix}${dim((reason || 'tag change') + ':')}`); // eslint-disable-line no-console
+      debug$2.rule = reason;
     }
     const print = (tags, sign, color) => {
       if (!tags.length) {
@@ -634,8 +607,8 @@
     print(added, '+', green);
   };
 
-  debug$3.before = before$1;
-  debug$3.log = log;
+  debug$2.before = before$3;
+  debug$2.log = log;
 
   // Install only while verbose matching is enabled; restore the original hot path.
   const matchDebug = (world, options) => {
@@ -667,7 +640,7 @@
       if (word && result.ptrs.length && !matches.length) {
         return result
       }
-      debug$3.rule = undefined;
+      debug$2.rule = undefined;
       const status = result.ptrs.length ? green('✓') : red('✗');
       const spans = matches.map(terms => {
         const text = terms.map(term => term.text || term.implicit).join(' ');
@@ -675,7 +648,7 @@
       }).join(', ');
       const rule = pattern.length > 80 ? pattern.slice(0, 79) + '…' : pattern;
       const words = spans ? spans + '  ' : ' ---         ';
-      console.log(`${debug$3.prefix || '   '}${status} ${words}${dim(i$1(rule))}`); // eslint-disable-line no-console
+      console.log(`${debug$2.prefix || '   '}${status} ${words}${dim(i$1(rule))}`); // eslint-disable-line no-console
       return result
     };
     one.parseMatch = parseLogged;
@@ -694,10 +667,7 @@
   const colorSpec = doc => {
     return doc.docs
       .map((terms, index) => {
-        const plain = terms
-          .map(t => t.pre + t.text + t.post)
-          .join('')
-          .trim();
+        const plain = terms.map(t => t.pre + t.text + t.post).join('').trim();
         const text = dim("'" + plain + "'");
         const spec = doc.update([[index]]).out('spec');
         return text + grey(i$1(spec.slice(plain.length)))
@@ -723,20 +693,20 @@
     snapshot('tokenize');
     hooks.forEach(hook => {
       const nested = headings;
-      const prefix = debug$3.prefix;
-      const rule = debug$3.rule;
-      debug$3.rule = undefined;
+      const prefix = debug$2.prefix;
+      const rule = debug$2.rule;
+      debug$2.rule = undefined;
       if (nested) {
         console.log(`  ${blue(b(ul(hook + ':')))}`); // eslint-disable-line no-console
-        debug$3.prefix = dim('   │  ');
+        debug$2.prefix = dim('   │  ');
       }
       // Restore the log prefix even when a plugin hook throws.
       try {
         doc.compute(hook);
         snapshot(hook, nested);
       } finally {
-        debug$3.prefix = prefix;
-        debug$3.rule = rule;
+        debug$2.prefix = prefix;
+        debug$2.rule = rule;
       }
     });
   };
@@ -750,20 +720,17 @@
     if (set === 'match' || set === true) {
       restoreMatch = matchDebug(this._world, options);
     }
-    const env = globalThis.process?.env ?? globalThis.env ?? {}; //use window, in browser
-    debug$3.hooks = set === 'hooks' || set === true ? hooksDebug(set === true) : undefined;
-    debug$3.word = options.word?.toLowerCase();
-    debug$3.contractions = set === 'contractions' || set === true;
-    debug$3.rule = undefined;
-    debug$3.tags = set === 'tagger' || set === true;
-    env.DEBUG_TAGS = debug$3.tags ? true : '';
-    env.DEBUG_MATCH = set === 'match' || set === true ? true : '';
+    debug$2.hooks = set === 'hooks' || set === true ? hooksDebug(set === true) : undefined;
+    debug$2.word = options.word?.toLowerCase();
+    debug$2.contractions = set === 'contractions' || set === true;
+    debug$2.rule = undefined;
+    debug$2.tags = set === 'tagger' || set === true;
+    debug$2.spec = set === 'spec' || set === true;
     return this
   };
 
-  const isObject$5 = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
-  };
+  // a plain object - not an array, null, or class instance
+  const isObject$1 = val => Object.prototype.toString.call(val) === '[object Object]';
 
   // internal Term objects are slightly different
   const fromJson = function (json) {
@@ -810,7 +777,7 @@
       return new View(document)
     }
     // handle compromise View
-    if (isObject$5(input) && input.isView) {
+    if (isObject$1(input) && input.isView) {
       return new View(input.document, input.ptrs)
     }
     // handle json input
@@ -828,6 +795,8 @@
   };
 
   const world = { ...tmpWrld };
+  // the steps to run before (or without) the tagger
+  const preTag = ['alias', 'normal', 'machine', 'contractions'];
 
   const nlp = function nlp(input, lex) {
     if (lex) {
@@ -835,8 +804,8 @@
     }
     const doc = inputs(input, View, world);
     if (input) {
-      if (debug$3.hooks) {
-        debug$3.hooks(doc, world.hooks);
+      if (debug$2.hooks) {
+        debug$2.hooks(doc, world.hooks);
       } else {
         doc.compute(world.hooks);
       }
@@ -858,10 +827,10 @@
     // run the tokenizer
     const doc = inputs(input, View, world);
     // give contractions a shot, at least
-    if (debug$3.hooks) {
-      debug$3.hooks(doc, compute.contractions ? ['alias', 'normal', 'machine', 'contractions'] : []);
+    if (debug$2.hooks) {
+      debug$2.hooks(doc, compute.contractions ? preTag : []);
     } else if (compute.contractions) {
-      doc.compute(['alias', 'normal', 'machine', 'contractions']); //run it if we've got it
+      doc.compute(preTag); //run it if we've got it
     }
     return doc
   };
@@ -955,54 +924,128 @@
     }
   };
 
-  var cache$1 = {
+  var cache$3 = {
     api: addAPI$3,
     compute: compute$6,
     methods: methods$m,
   };
 
+  // visit every term of a nested document: fn(term, terms, t, n)
+  const eachTerm = (docs, fn) => {
+    for (let n = 0; n < docs.length; n += 1) {
+      const terms = docs[n];
+      for (let t = 0; t < terms.length; t += 1) {
+        fn(terms[t], terms, t, n);
+      }
+    }
+  };
+
+  // uppercase the first letter - todo: support unicode?
+  const titleCase$2 = str => str.replace(/^ *[a-z\u00C0-\u00FF]/, x => x.toUpperCase());
+
+  // change the text of every term
+  const mapText = function (view, fn) {
+    view.termList().forEach(t => {
+      t.text = fn(t.text);
+    });
+    return view
+  };
+
   var caseFns = {
     /** */
     toLowerCase: function () {
-      this.termList().forEach(t => {
-        t.text = t.text.toLowerCase();
-      });
-      return this
+      return mapText(this, str => str.toLowerCase())
     },
     /** */
     toUpperCase: function () {
-      this.termList().forEach(t => {
-        t.text = t.text.toUpperCase();
-      });
-      return this
+      return mapText(this, str => str.toUpperCase())
     },
     /** */
     toTitleCase: function () {
-      this.termList().forEach(t => {
-        t.text = t.text.replace(/^ *[a-z\u00C0-\u00FF]/, x => x.toUpperCase()); //support unicode?
-      });
-      return this
+      return mapText(this, titleCase$2)
     },
     /** */
     toCamelCase: function () {
-      this.docs.forEach(terms => {
-        terms.forEach((t, i) => {
-          if (i !== 0) {
-            t.text = t.text.replace(/^ *[a-z\u00C0-\u00FF]/, x => x.toUpperCase()); //support unicode?
-          }
-          if (i !== terms.length - 1) {
-            t.post = '';
-          }
-        });
+      eachTerm(this.docs, (t, terms, i) => {
+        if (i !== 0) {
+          t.text = titleCase$2(t.text);
+        }
+        if (i !== terms.length - 1) {
+          t.post = '';
+        }
       });
       return this
     },
   };
 
-  // case logic
-  const isTitleCase$1 = (str) => /^\p{Lu}[\p{Ll}'’]/u.test(str) || /^\p{Lu}$/u.test(str);
-  const toTitleCase$1 = (str) => str.replace(/^\p{Ll}/u, x => x.toUpperCase());
-  const toLowerCase$1 = (str) => str.replace(/^\p{Lu}/u, x => x.toLowerCase());
+  // case logic for the first character of a word
+  const isTitleCase = str => /^\p{Lu}[\p{Ll}'’]/u.test(str) || /^\p{Lu}$/u.test(str);
+  const toTitleCase = str => str.replace(/^\p{Ll}/u, x => x.toUpperCase());
+  const toLowerCase = str => str.replace(/^\p{Lu}/u, x => x.toLowerCase());
+
+  // give a new word the case of the one it replaced: 'Danes' -> 'Dane', 'DANES' -> 'DANE'
+  const matchCase$1 = (original, str) => {
+    if (original.length > 1 && original === original.toUpperCase() && original !== original.toLowerCase()) {
+      return str.toUpperCase()
+    }
+    return /^\p{Lu}/u.test(original) ? toTitleCase(str) : str
+  };
+
+  // Heal the edges of a sentence, when its first or last words change.
+  // Shared by insert and remove, and by the noun and verb conversions.
+
+  // a capital of its own, not the sentence's - 'Spencer', 'NASA', 'I', or 'Plan B'
+  const ownsCapital = function (term) {
+    if (term.tags.has('ProperNoun') || term.tags.has('Acronym')) {
+      return true
+    }
+    return term.text.length === 1 || !isTitleCase(term.text)
+  };
+
+  // the first word of a sentence lends its capital to a new first word
+  const passCapital = function (from, to, drop) {
+    if (!/^\p{Lu}/u.test(from.text)) {
+      return
+    }
+    to.text = toTitleCase(to.text);
+    if (drop && !ownsCapital(from)) {
+      from.text = toLowerCase(from.text);
+    }
+  };
+
+  // quotes, brackets and newlines open a phrase, so they stay in front of it
+  const passOpening = function (from, to) {
+    to.pre = from.pre + to.pre;
+    from.pre = '';
+  };
+
+  // a bare hyphen joins two words - 'well-fed'
+  const isJoiner = post => /^[-–]$/.test(post);
+
+  // "dogs' bowls" - with no opening quote before it, an apostrophe belongs to its word
+  const isPossessive = function (terms, i) {
+    if (!/^['’]/.test(terms[i].post)) {
+      return false
+    }
+    return !terms.slice(0, i + 1).some(term => /['‘]/.test(term.pre))
+  };
+
+  // periods, commas, closing quotes and brackets end a phrase, so they stay behind it
+  const passClosing = function (terms, i, to) {
+    const from = terms[i];
+    // nothing to move, or it is part of the word
+    if (!from.post || isJoiner(from.post) || isPossessive(terms, i)) {
+      return false
+    }
+    let post = from.post;
+    // the new words may bring their own ending - 'loudly!'
+    if (/[.?!…]/.test(to.post)) {
+      post = post.replace(/^[.?!…]+/, '');
+    }
+    to.post = to.post.trimEnd() + post;
+    from.post = ' ';
+    return true
+  };
 
   // splice an array into an array
   const spliceArr = (parent, index, child) => {
@@ -1024,44 +1067,8 @@
     }
   };
 
-  // sentence-ending punctuation should move in append
-  const movePunct = (source, end, needle) => {
-    const juicy = /[-.?!,;:)–—'"]/g;
-    const wasLast = source[end - 1];
-    if (!wasLast) {
-      return
-    }
-    const post = wasLast.post;
-    if (juicy.test(post)) {
-      const punct = post.match(juicy).join(''); //not perfect
-      const last = needle.at(-1);
-      last.post = punct + last.post;
-      // remove it, from source
-      wasLast.post = wasLast.post.replace(juicy, '');
-    }
-  };
-
-
-  const moveTitleCase = function (home, start, needle) {
-    const from = home[start];
-    // should we bother?
-    if (start !== 0 || !isTitleCase$1(from.text)) {
-      return
-    }
-    // titlecase new first term
-    needle[0].text = toTitleCase$1(needle[0].text);
-    // should we un-titlecase the old word?
-    const old = home[start];
-    if (old.tags.has('ProperNoun') || old.tags.has('Acronym')) {
-      return
-    }
-    if (isTitleCase$1(old.text) && old.text.length > 1) {
-      old.text = toLowerCase$1(old.text);
-    }
-  };
-
   // put these words before the others
-  const cleanPrepend = function (home, ptr, needle, document) {
+  const cleanPrepend = function (home, ptr, needle, document, agree) {
     const [n, start, end] = ptr;
     // introduce spaces appropriately
     if (start === 0) {
@@ -1075,25 +1082,28 @@
       endSpace(needle);
       endSpace([home[ptr[1]]]);
     }
-    moveTitleCase(home, start, needle);
-    // movePunct(home, end, needle)
+    if (agree) {
+      // '"dogs' -> '"the dogs'
+      passOpening(home[start], needle[0]);
+      // 'Dogs' -> 'The dogs'
+      if (start === 0) {
+        passCapital(home[start], needle[0], true);
+      }
+    }
     spliceArr(home, start, needle);
   };
 
-  const cleanAppend = function (home, ptr, needle, document) {
+  const cleanAppend = function (home, ptr, needle, document, agree) {
     const [n, , end] = ptr;
     const total = (document[n] || []).length;
-    if (end < total) {
-      // are we in the middle?
-      // add trailing space on self
-      movePunct(home, end, needle);
+    // 'bark.' -> 'bark loudly.'
+    const moved = agree && home[end - 1] && passClosing(home, end - 1, needle.at(-1));
+    if (!moved && end < total) {
+      // in the middle - add trailing space on self
       endSpace(needle);
-    } else if (total === end) {
-      // are we at the end?
-      // add a space to predecessor
+    } else if (!moved) {
+      // at the end - add a space to predecessor
       endSpace(home);
-      // very end, move period
-      movePunct(home, end, needle);
       // is there another sentence after?
       if (document[n + 1]) {
         needle.at(-1).post += ' ';
@@ -1136,10 +1146,7 @@
   */
   let index$1 = 0;
 
-  const pad3 = (str) => {
-    str = str.length < 3 ? '0' + str : str;
-    return str.length < 3 ? '0' + str : str
-  };
+  const pad3 = str => str.padStart(3, '0');
 
   const toId = function (term) {
     let [n, i] = term.index || [0, 0];
@@ -1158,9 +1165,7 @@
     id += pad3(n.toString(36));
 
     // 1 digit for term index (36)
-    let tx = i.toString(36);
-    tx = tx.length < 2 ? '0' + tx : tx; //pad2
-    id += tx;
+    id += i.toString(36).padStart(2, '0');
 
     // 1 digit random number
     const r = parseInt(Math.random() * 36, 10);
@@ -1171,13 +1176,10 @@
 
   // setInterval(() => console.log(toId(4, 12)), 100)
 
-  // are we inserting inside a contraction?
-  // expand it first
-  const expand$1 = function (m) {
-    if (m.has('@hasContraction') && typeof m.contractions === 'function') {
-      //&& m.after('^.').has('@hasContraction')
-      const more = m.grow('@hasContraction');
-      more.contractions().expand();
+  // are we changing part of a contraction? expand it first
+  const expandContraction = function (m) {
+    if (m.has('@hasContraction') && m.contractions) {
+      m.grow('@hasContraction').contractions().expand();
     }
   };
 
@@ -1207,7 +1209,9 @@
     return []
   };
 
-  const insert = function (input, view, prepend) {
+  // {agree: false} skips moving any capitals or punctuation
+  const insert = function (input, view, prepend, opts = {}) {
+    const agree = opts.agree !== false;
     const { document, world } = view;
     view.uncache();
     // insert words at end of each doc
@@ -1225,11 +1229,11 @@
       }
       terms = addIds$2(terms);
       if (prepend) {
-        expand$1(view.update([ptr]).firstTerm());
-        cleanPrepend(home, ptr, terms, document);
+        expandContraction(view.update([ptr]).firstTerm());
+        cleanPrepend(home, ptr, terms, document, agree);
       } else {
-        expand$1(view.update([ptr]).lastTerm());
-        cleanAppend(home, ptr, terms, document);
+        expandContraction(view.update([ptr]).lastTerm());
+        cleanAppend(home, ptr, terms, document, agree);
       }
       // harden the pointer
       if (document[n]?.[ptr[1]]) {
@@ -1245,20 +1249,15 @@
     // shift our self pointer, if necessary
     view.ptrs = selfPtrs;
     // try to tag them, too
-    doc.compute(['id', 'index', 'freeze', 'lexicon']);
-    if (doc.world.compute.preTagger) {
-      doc.compute('preTagger');
-    }
-    doc.compute('unfreeze');
-    return doc
+    return retag(doc, ['id', 'index'])
   };
 
   const fns$3 = {
-    insertAfter: function (input) {
-      return insert(input, this, false)
+    insertAfter: function (input, opts) {
+      return insert(input, this, false, opts)
     },
-    insertBefore: function (input) {
-      return insert(input, this, true)
+    insertBefore: function (input, opts) {
+      return insert(input, this, true, opts)
     },
   };
   fns$3.append = fns$3.insertAfter;
@@ -1268,38 +1267,71 @@
   const dollarStub = /\$[0-9a-z]+/g;
   const fns$2 = {};
 
-  // case logic
-  const isTitleCase = (str) => /^\p{Lu}[\p{Ll}'’]/u.test(str) || /^\p{Lu}$/u.test(str);
-  const toTitleCase = (str) => str.replace(/^\p{Ll}/u, x => x.toUpperCase());
-  const toLowerCase = (str) => str.replace(/^\p{Lu}/u, x => x.toLowerCase());
-
   // doc.replace('foo', (m)=>{})
   const replaceByFn = function (main, fn, keep) {
-    main.forEach(m => {
-      const out = fn(m);
-      m.replaceWith(out, keep);
+    const ptrs = [];
+    main.forEach((m, i) => {
+      const out = m.replaceWith(fn(m, i), keep);
+      ptrs.push(...out.fullPointer);
     });
+    // a full document needs no new pointer
+    if (main.ptrs) {
+      main.ptrs = ptrs;
+    }
     return main
   };
 
-  // support 'foo $0' replacements
-  const subDollarSign = function (input, main) {
-    if (typeof input !== 'string') {
-      return input
-    }
-    const groups = main.groups();
-    input = input.replace(dollarStub, a => {
-      const num = a.replace(/\$/, '');
-      if (Object.hasOwn(groups, num)) {
-        return groups[num].text()
+  // support 'foo $0' replacements, using this match's own groups
+  const subDollarSign = function (input, main, [n, start, end]) {
+    const groups = main._groups;
+    return input.replace(dollarStub, a => {
+      const name = a.replace(/\$/, '');
+      const ptrs = Object.hasOwn(groups, name) ? groups[name] : [];
+      const found = ptrs.find(ptr => ptr[0] === n && ptr[1] >= start && ptr[2] <= end);
+      if (found) {
+        // any end-punctuation will be moved over from the original
+        return main.update([found]).text({ keepEndPunct: false })
       }
       return a
-    });
-    return input
+    })
+  };
+
+  // remember each match, before we change it
+  const getOriginal = function (terms) {
+    const last = terms.at(-1);
+    return {
+      pre: terms[0].pre,
+      post: last.post,
+      isTitleCase: isTitleCase(terms[0].text),
+      text: terms[0].text,
+      isPossessive: last.tags.has('Possessive'),
+      tags: terms.map(term => Array.from(term.tags)),
+    }
+  };
+
+  // keep any punctuation, and "John's"
+  const restoreOriginal = function (terms, original, keep) {
+    const last = terms.at(-1);
+    if (keep.possessives && original.isPossessive && !last.tags.has('Possessive')) {
+      last.text += "'s";
+      last.normal += "'s";
+      last.tags.add('Possessive');
+    }
+    // try to keep some pre-punctuation
+    if (original.pre) {
+      terms[0].pre = original.pre;
+    }
+    // try to keep any post-punctuation
+    if (original.post) {
+      // the punctuation may have moved here without its spaces - ' - '
+      const post = last.post.trim();
+      if (!post || post === original.post.trim()) {
+        last.post = original.post;
+      }
+    }
   };
 
   fns$2.replaceWith = function (input, keep = {}) {
-    let ptrs = this.fullPointer;
     // support keep-all option
     if (keep === true) {
       keep = {
@@ -1310,85 +1342,87 @@
     }
     const main = this;
     this.uncache();
+    if (!main.found) {
+      return main
+    }
     if (typeof input === 'function') {
       return replaceByFn(main, input, keep)
     }
-    const terms = main.docs[0];
-    if (!terms) return main
-    const isOriginalPossessive = keep.possessives && terms.at(-1).tags.has('Possessive');
-    const isOriginalTitleCase = keep.case && isTitleCase(terms[0].text);
-    // support 'foo $0' replacements
-    input = subDollarSign(input, main);
-
-    const original = this.update(ptrs);
-    // soften-up pointer
-    ptrs = ptrs.map(ptr => ptr.slice(0, 3));
-    // original.freeze()
-    let oldTags = (original.docs[0] || []).map(term => Array.from(term.tags));
-    const originalPre = original.docs[0][0].pre;
-    const originalPost = original.docs[0].at(-1).post;
+    // each match has its own '$0' text
+    if (typeof input === 'string' && input.includes('$') && Object.keys(main._groups).length > 0) {
+      const strs = main.fullPointer.map(ptr => subDollarSign(input, main, ptr));
+      return replaceByFn(main, (_m, i) => strs[i], keep)
+    }
+    const originals = main.docs.map(getOriginal);
+    // Preserve old Term identities for plugins before insertion/deletion changes the view.
+    const replacements =
+      this.world.methods.one.onReplace &&
+      this.fullPointer.map(([n, start, end]) => ({
+        sentence: this.document[n],
+        before: new Set(this.document[n]),
+        oldTerms: this.document[n].slice(start, end),
+      }));
+    const original = this.update(this.fullPointer);
     // slide this in
     if (typeof input === 'string') {
       input = this.fromText(input).compute('id');
     }
-    main.insertAfter(input);
+    // {agree: false} swaps the words, and nothing else
+    const agree = keep.agree !== false;
+    main.insertAfter(input, { agree });
+    // New terms follow each old match; stop at an existing term to separate nearby matches.
+    if (replacements) {
+      replacements.forEach(group => {
+        const start = group.sentence.indexOf(group.oldTerms.at(-1)) + 1;
+        group.newTerms = [];
+        for (let i = start; i < group.sentence.length && !group.before.has(group.sentence[i]); i += 1) {
+          group.newTerms.push(group.sentence[i]);
+        }
+      });
+    }
     // are we replacing part of a contraction?
     if (original.has('@hasContraction') && main.contractions) {
       const more = main.grow('@hasContraction+');
       more.contractions().expand();
     }
     // delete the original terms
-    main.delete(original); //science.
+    // (we restore the start of the phrase ourselves, below)
+    // the new words take the sentence's capital, unless {case: false}
+    // (we restore the punctuation ourselves, below)
+    main.delete(original, { agree, start: keep.case !== false, end: false }); //science.
 
-    // keep "John's"
-    if (isOriginalPossessive) {
-      const tmp = main.docs[0];
-      const term = tmp.at(-1);
-      if (!term.tags.has('Possessive')) {
-        term.text += "'s";
-        term.normal += "'s";
-        term.tags.add('Possessive');
-      }
+    // main now points at only the new terms
+    if (agree) {
+      main.docs.forEach((terms, i) => restoreOriginal(terms, originals[i], keep));
     }
 
-    // try to keep some pre-punctuation
-    if (originalPre && main.docs[0]) {
-      main.docs[0][0].pre = originalPre;
-    }
-    // try to keep any post-punctuation
-    if (originalPost && main.docs[0]) {
-      const lastOne = main.docs[0].at(-1);
-      if (!lastOne.post.trim()) {
-        lastOne.post = originalPost;
-      }
-    }
     // what should we return?
-    const m = main.toView(ptrs).compute(['index', 'freeze', 'lexicon']);
-    if (m.world.compute.preTagger) {
-      m.compute('preTagger');
-    }
-    m.compute('unfreeze');
+    const m = retag(main.toView(), ['index']);
     // replace any old tags
     if (keep.tags) {
-      // truncate old tags to only touch new terms
-      oldTags = oldTags.slice(0, input.wordCount());
-      m.terms().forEach((term, i) => {
-        term.tagSafe(oldTags[i]);
+      m.forEach((match, i) => {
+        match.terms().forEach((term, k) => term.tagSafe(originals[i].tags[k]));
       });
     }
-
-    if (!m.docs[0] || !m.docs[0][0]) return m
-
     // try to co-erce case, too
     if (keep.case) {
-      const transformCase = isOriginalTitleCase ? toTitleCase : toLowerCase;
-      m.docs[0][0].text = transformCase(m.docs[0][0].text);
+      m.docs.forEach((terms, i) => {
+        const transformCase = originals[i].isTitleCase ? toTitleCase : toLowerCase;
+        // 'DOGS' -> 'CATS'
+        terms[0].text = matchCase$1(originals[i].text, transformCase(terms[0].text));
+      });
+    }
+    // Transfer plugin metadata after replacement text, punctuation, and case are finalized.
+    if (m.world.methods.one.onReplace) {
+      replacements.forEach(({ oldTerms, newTerms }) => {
+        m.world.methods.one.onReplace.forEach(fn => fn({ oldTerms, newTerms, document: m.document }));
+      });
     }
     return m
   };
 
   fns$2.replace = function (match, input, keep) {
-    if (match && !input) {
+    if (match && input === undefined) {
       return this.replaceWith(match, keep)
     }
     const m = this.match(match);
@@ -1423,22 +1457,68 @@
     const to = terms[last - len];
     if (to && from) {
       to.post += from.post; //this isn't perfect.
-      to.post = removeRunBefore(to.post, ' ', '.?!,;:');
+      to.post = removeRunBefore(to.post, ' ', '.?!,;:"”)]');
       // don't allow any silly punctuation outcomes like ',!'
       to.post = removeRunBefore(to.post, ',;:', '.?!');
     }
   };
 
+  const pairs$3 = { '(': ')', '[': ']', '"': '"', '“': '”', '‘': '’' };
+
+  // a quote or bracket that opens and closes on the removed words leaves with them - '(loudly)'
+  const dropPairs = function (terms, start, end) {
+    const first = terms[start];
+    const last = terms[end - 1];
+    Object.keys(pairs$3).forEach(open => {
+      if (first.pre.includes(open) && last.post.includes(pairs$3[open])) {
+        first.pre = first.pre.replace(open, '');
+        last.post = last.post.replace(pairs$3[open], '');
+      }
+    });
+  };
+
+  // the word before us becomes the end of the phrase - 'bark loudly, and' -> 'bark, and'
+  const repairEnd = function (terms, start, end) {
+    const prev = terms[start - 1];
+    const post = terms[end - 1].post;
+    // is there anything to keep, and room to keep it?
+    if (prev && /\S/.test(post) && !/\S/.test(prev.post)) {
+      prev.post = post;
+    }
+  };
+
+  // the words after us become the start of the phrase
+  const repairStart = function (terms, start, end) {
+    const next = terms[end];
+    if (!next) {
+      return
+    }
+    // '"the dogs' -> '"dogs'
+    passOpening(terms[start], next);
+    // 'The dogs' -> 'Dogs'
+    if (start === 0) {
+      passCapital(terms[start], next);
+    }
+  };
+
   // remove terms from document json
-  const pluckOut = function (document, nots) {
+  const pluckOut = function (document, nots, opts = {}) {
     nots.forEach(ptr => {
       const [n, start, end] = ptr;
       const len = end - start;
       if (!document[n]) {
         return // weird!
       }
-      if (end === document[n].length && end > 1) {
-        repairPunct(document[n], len);
+      if (opts.agree !== false) {
+        dropPairs(document[n], start, end);
+        if (end === document[n].length && end > 1) {
+          repairPunct(document[n], len);
+        } else if (opts.end !== false) {
+          repairEnd(document[n], start, end);
+        }
+        if (opts.start !== false) {
+          repairStart(document[n], start, end);
+        }
       }
       document[n].splice(start, len); // replaces len terms at index start
     });
@@ -1464,51 +1544,50 @@
     return document
   };
 
-  const fixPointers$1 = function (ptrs, gonePtrs) {
+  // which sentences will have no terms left?
+  const getEmptied = function (gonePtrs, document) {
+    return Object.keys(gonePtrs).map(Number).filter(n => {
+      const count = gonePtrs[n].reduce((sum, no) => sum + no[2] - no[1], 0);
+      return document[n] && count >= document[n].length
+    })
+  };
+
+  // gonePtrs must run from last-to-first, in each sentence
+  const fixPointers$1 = function (ptrs, gonePtrs, emptied) {
     ptrs = ptrs.map(ptr => {
       const [n] = ptr;
-      if (!gonePtrs[n]) {
-        return ptr
-      }
-      gonePtrs[n].forEach(no => {
+      const gone = gonePtrs[n] || [];
+      gone.forEach(no => {
         const len = no[2] - no[1];
         // does it effect our pointer?
         if (ptr[1] <= no[1] && ptr[2] >= no[2]) {
           ptr[2] -= len;
+        } else if (ptr[1] >= no[2]) {
+          // terms before our pointer are gone
+          ptr[1] -= len;
+          ptr[2] -= len;
         }
       });
-      return ptr
-    });
-
-    // decrement any pointers after a now-empty pointer
-    ptrs.forEach((ptr, i) => {
-      // is the pointer now empty?
-      if (ptr[1] === 0 && ptr[2] == 0) {
-        // go down subsequent pointers
-        for (let n = i + 1; n < ptrs.length; n += 1) {
-          ptrs[n][0] -= 1;
-          if (ptrs[n][0] < 0) {
-            ptrs[n][0] = 0;
-          }
-        }
-      }
-    });
-    // remove any now-empty pointers
-    ptrs = ptrs.filter(ptr => ptr[2] - ptr[1] > 0);
-
-    // remove old hard-pointers
-    ptrs = ptrs.map((ptr) => {
+      // sentences before our pointer are gone
+      ptr[0] -= emptied.filter(k => k < n).length;
+      // remove old hard-pointers
       ptr[3] = null;
       ptr[4] = null;
       return ptr
     });
-    return ptrs
+    // remove any now-empty pointers
+    return ptrs.filter(ptr => ptr[2] - ptr[1] > 0)
   };
 
   const methods$k = {
-    /** */
-    remove: function (reg) {
+    // {agree: false} skips moving any capitals or punctuation
+    remove: function (reg, opts) {
       const { indexN } = this.methods.one.pointer;
+      // allow .remove({agree: false})
+      if (reg && Object.hasOwn(reg, 'agree')) {
+        opts = reg;
+        reg = undefined;
+      }
       this.uncache();
       // two modes:
       //  - a. remove self, from full parent
@@ -1521,18 +1600,16 @@
       }
       const isFull = !self.ptrs;
       // is it part of a contraction?
-      if (not.has('@hasContraction') && not.contractions) {
-        const more = not.grow('@hasContraction');
-        more.contractions().expand();
-      }
+      expandContraction(not);
 
       let ptrs = self.fullPointer;
       const nots = not.fullPointer.reverse();
-      // remove them from the actual document)
-      const document = pluckOut(this.document, nots);
-      // repair our pointers
       const gonePtrs = indexN(nots);
-      ptrs = fixPointers$1(ptrs, gonePtrs);
+      const emptied = getEmptied(gonePtrs, this.document);
+      // remove them from the actual document)
+      const document = pluckOut(this.document, nots, opts);
+      // repair our pointers
+      ptrs = fixPointers$1(ptrs, gonePtrs, emptied);
       // clean up our original inputs
       self.ptrs = ptrs;
       self.document = document;
@@ -1553,21 +1630,36 @@
   // aliases
   methods$k.delete = methods$k.remove;
 
+  // set or append the pre/post of the first/last term of each match
+  const setSide = function (view, side, str, concat) {
+    view.docs.forEach(terms => {
+      const term = side === 'pre' ? terms[0] : terms.at(-1);
+      if (concat === true) {
+        term[side] += str;
+      } else {
+        term[side] = str;
+      }
+    });
+    return view
+  };
+
+  // put these characters around each match
+  const wrap$2 = function (view, start, end) {
+    view.docs.forEach(terms => {
+      terms[0].pre = start + terms[0].pre;
+      const last = terms.at(-1);
+      last.post = end + last.post;
+    });
+    return view
+  };
+
   const methods$j = {
     /** add this punctuation or whitespace before each match: */
     pre: function (str, concat) {
       if (str === undefined && this.found) {
         return this.docs[0][0].pre
       }
-      this.docs.forEach(terms => {
-        const term = terms[0];
-        if (concat === true) {
-          term.pre += str;
-        } else {
-          term.pre = str;
-        }
-      });
-      return this
+      return setSide(this, 'pre', str, concat)
     },
 
     /** add this punctuation or whitespace after each match: */
@@ -1576,15 +1668,7 @@
         const last = this.docs.at(-1);
         return last.at(-1).post
       }
-      this.docs.forEach(terms => {
-        const term = terms.at(-1);
-        if (concat === true) {
-          term.post += str;
-        } else {
-          term.post = str;
-        }
-      });
-      return this
+      return setSide(this, 'post', str, concat)
     },
 
     /** remove whitespace from start/end */
@@ -1603,16 +1687,14 @@
 
     /** connect words with hyphen, and remove whitespace */
     hyphenate: function () {
-      this.docs.forEach(terms => {
-        //remove whitespace
-        terms.forEach((t, i) => {
-          if (i !== 0) {
-            t.pre = '';
-          }
-          if (terms[i + 1]) {
-            t.post = '-';
-          }
-        });
+      //remove whitespace
+      eachTerm(this.docs, (t, terms, i) => {
+        if (i !== 0) {
+          t.pre = '';
+        }
+        if (terms[i + 1]) {
+          t.post = '-';
+        }
       });
       return this
     },
@@ -1620,39 +1702,23 @@
     /** remove hyphens between words, and set whitespace */
     dehyphenate: function () {
       const hasHyphen = /[-–—]/;
-      this.docs.forEach(terms => {
-        //remove whitespace
-        terms.forEach(t => {
-          if (hasHyphen.test(t.post)) {
-            t.post = ' ';
-          }
-        });
+      //remove whitespace
+      eachTerm(this.docs, t => {
+        if (hasHyphen.test(t.post)) {
+          t.post = ' ';
+        }
       });
       return this
     },
 
     /** add quotations around these matches */
     toQuotations: function (start, end) {
-      start ||= `"`;
-      end ||= `"`;
-      this.docs.forEach(terms => {
-        terms[0].pre = start + terms[0].pre;
-        const last = terms.at(-1);
-        last.post = end + last.post;
-      });
-      return this
+      return wrap$2(this, start || '"', end || '"')
     },
 
     /** add brackets around these matches */
     toParentheses: function (start, end) {
-      start ||= `(`;
-      end ||= `)`;
-      this.docs.forEach(terms => {
-        terms[0].pre = start + terms[0].pre;
-        const last = terms.at(-1);
-        last.post = end + last.post;
-      });
-      return this
+      return wrap$2(this, start || '(', end || ')')
     },
   };
 
@@ -1671,40 +1737,14 @@
     return 0
   };
 
-  /** count the # of characters of each match */
-  const length = (a, b) => {
-    const left = a.normal.trim().length;
-    const right = b.normal.trim().length;
-    if (left < right) {
-      return 1
-    }
-    if (left > right) {
-      return -1
-    }
-    return 0
-  };
+  /** count the # of characters of each match - longest first */
+  const length = (a, b) => b.normal.trim().length - a.normal.trim().length;
 
-  /** count the # of terms in each match */
-  const wordCount$1 = (a, b) => {
-    if (a.words < b.words) {
-      return 1
-    }
-    if (a.words > b.words) {
-      return -1
-    }
-    return 0
-  };
+  /** count the # of terms in each match - most first */
+  const wordCount$1 = (a, b) => b.words - a.words;
 
-  /** count the # of terms in each match */
-  const sequential = (a, b) => {
-    if (a[0] < b[0]) {
-      return 1
-    }
-    if (a[0] > b[0]) {
-      return -1
-    }
-    return a[1] > b[1] ? 1 : -1
-  };
+  /** document order - sentence, then start, then end of each match */
+  const sequential = (a, b) => a.pointer[0] - b.pointer[0] || a.pointer[1] - b.pointer[1] || a.pointer[2] - b.pointer[2];
 
   /** sort by # of duplicates in the document*/
   const byFreq = function (arr) {
@@ -1713,18 +1753,8 @@
       counts[o.normal] ??= 0;
       counts[o.normal] += 1;
     });
-    // sort by freq
-    arr.sort((a, b) => {
-      const left = counts[a.normal];
-      const right = counts[b.normal];
-      if (left < right) {
-        return 1
-      }
-      if (left > right) {
-        return -1
-      }
-      return 0
-    });
+    // sort by freq - most first
+    arr.sort((a, b) => counts[b.normal] - counts[a.normal]);
     return arr
   };
 
@@ -1749,13 +1779,13 @@
 
   /** re-arrange the order of the matches (in place) */
   const sort = function (input) {
-    const { docs, pointer } = this;
+    const { docs } = this;
     this.uncache();
     if (typeof input === 'function') {
       return customSort(this, input)
     }
     input ||= 'alpha';
-    const ptrs = pointer || docs.map((_d, n) => [n]);
+    const ptrs = rawPointer(this);
     let arr = docs.map((terms, n) => {
       return {
         index: n,
@@ -1787,9 +1817,7 @@
 
   /** reverse the order of the matches, but not the words or index */
   const reverse$1 = function () {
-    let ptrs = this.pointer || this.docs.map((_d, n) => [n]);
-    ptrs = [].concat(ptrs);
-    ptrs = ptrs.reverse();
+    const ptrs = [].concat(rawPointer(this)).reverse();
     if (this._cache) {
       this._cache = this._cache.reverse();
     }
@@ -1819,7 +1847,7 @@
       // add a space
       const end = homeDocs.at(-1);
       const last = end.at(-1);
-      if (/ /.test(last.post) === false) {
+      if (!/ /.test(last.post)) {
         last.post += ' ';
       }
     }
@@ -1899,13 +1927,9 @@
 
   const compute$5 = {
     id: function (view) {
-      const docs = view.docs;
-      for (let n = 0; n < docs.length; n += 1) {
-        for (let i = 0; i < docs[n].length; i += 1) {
-          const term = docs[n][i];
-          term.id ||= toId(term);
-        }
-      }
+      eachTerm(view.docs, term => {
+        term.id ||= toId(term);
+      });
     }
   };
 
@@ -1914,96 +1938,129 @@
     compute: compute$5,
   };
 
+  // one 'word:out words' per line - decoded once into { [key]: word, out: [...] }
+  const parse$5 = (str, key) =>
+    str
+      .trim()
+      .split('\n')
+      .map(s => {
+        const [k, out] = s.trim().split(':');
+        return { [key]: k, out: out.split(' ') }
+      });
+
   var contractions$2 = [
+    // that's and let's are decided here, before any tagging
+    // (step 1 of the 's decision - the list is in 2-two/contraction-two/compute/index.js)
     // simple mappings
-    { word: '@', out: ['at'] },
-    { word: 'arent', out: ['are', 'not'] },
-    { word: 'alot', out: ['a', 'lot'] },
-    { word: 'brb', out: ['be', 'right', 'back'] },
-    { word: 'cannot', out: ['can', 'not'] },
-    { word: 'dun', out: ['do', 'not'] },
-    { word: "can't", out: ['can', 'not'] },
-    { word: "shan't", out: ['should', 'not'] },
-    { word: "won't", out: ['will', 'not'] },
-    { word: "that's", out: ['that', 'is'] },
-    { word: "what's", out: ['what', 'is'] },
-    { word: "let's", out: ['let', 'us'] },
-    // { word: "there's", out: ['there', 'is'] },
-    { word: 'dunno', out: ['do', 'not', 'know'] },
-    { word: 'gonna', out: ['going', 'to'] },
-    { word: 'gotta', out: ['have', 'got', 'to'] }, //hmm
-    { word: 'gimme', out: ['give', 'me'] },
-    { word: 'outta', out: ['out', 'of'] },
-    { word: 'tryna', out: ['trying', 'to'] },
-    { word: 'gtg', out: ['got', 'to', 'go'] },
-    { word: 'im', out: ['i', 'am'] },
-    { word: 'imma', out: ['I', 'will'] },
-    { word: 'imo', out: ['in', 'my', 'opinion'] },
-    { word: 'irl', out: ['in', 'real', 'life'] },
-    { word: 'ive', out: ['i', 'have'] },
-    { word: 'rn', out: ['right', 'now'] },
-    { word: 'tbh', out: ['to', 'be', 'honest'] },
-    { word: 'wanna', out: ['want', 'to'] },
-    { word: `c'mere`, out: ['come', 'here'] },
-    { word: `c'mon`, out: ['come', 'on'] },
-    // shoulda, coulda
-    { word: 'shoulda', out: ['should', 'have'] },
-    { word: 'coulda', out: ['coulda', 'have'] },
-    { word: 'woulda', out: ['woulda', 'have'] },
-    { word: 'musta', out: ['must', 'have'] },
-
-    { word: "tis", out: ['it', 'is'] },
-    { word: "twas", out: ['it', 'was'] },
-    { word: `y'know`, out: ['you', 'know'] },
-    { word: "ne'er", out: ['never'] },
-    { word: "o'er", out: ['over'] },
+    ...parse$5(
+      `
+@:at
+arent:are not
+alot:a lot
+brb:be right back
+cannot:can not
+dun:do not
+can't:can not
+shan't:should not
+won't:will not
+that's:that is
+what's:what is
+let's:let us
+dunno:do not know
+gonna:going to
+gotta:have got to
+gimme:give me
+outta:out of
+tryna:trying to
+gtg:got to go
+im:i am
+imma:I will
+imo:in my opinion
+irl:in real life
+ive:i have
+rn:right now
+tbh:to be honest
+wanna:want to
+c'mere:come here
+c'mon:come on
+shoulda:should have
+coulda:could have
+woulda:would have
+musta:must have
+tis:it is
+twas:it was
+y'know:you know
+ne'er:never
+o'er:over
+  `,
+      'word'
+    ),
     // contraction-part mappings
-    { after: 'll', out: ['will'] },
-    { after: 've', out: ['have'] },
-    { after: 're', out: ['are'] },
-    { after: 'm', out: ['am'] },
-    // french contractions
-    { before: 'c', out: ['ce'] },
-    { before: 'm', out: ['me'] },
-    { before: 'n', out: ['ne'] },
-    { before: 'qu', out: ['que'] },
-    { before: 's', out: ['se'] },
-    { before: 't', out: ['tu'] }, // t'aime
-
-    // missing apostrophes
-    { word: 'shouldnt', out: ['should', 'not'] },
-    { word: 'couldnt', out: ['could', 'not'] },
-    { word: 'wouldnt', out: ['would', 'not'] },
-    { word: 'hasnt', out: ['has', 'not'] },
-    { word: 'wasnt', out: ['was', 'not'] },
-    { word: 'isnt', out: ['is', 'not'] },
-    { word: 'cant', out: ['can', 'not'] },
-    { word: 'dont', out: ['do', 'not'] },
-    { word: 'wont', out: ['will', 'not'] },
-    // apostrophe d
-    { word: 'howd', out: ['how', 'did'] },
-    { word: 'whatd', out: ['what', 'did'] },
-    { word: 'whend', out: ['when', 'did'] },
-    { word: 'whered', out: ['where', 'did'] },
+    ...parse$5(
+      `
+ll:will
+ve:have
+re:are
+m:am
+  `,
+      'after'
+    ),
+    // french contractions - t'aime
+    ...parse$5(
+      `
+c:ce
+m:me
+n:ne
+qu:que
+s:se
+t:tu
+  `,
+      'before'
+    ),
+    // missing apostrophes, apostrophe-d
+    ...parse$5(
+      `
+shouldnt:should not
+couldnt:could not
+wouldnt:would not
+hasnt:has not
+wasnt:was not
+isnt:is not
+cant:can not
+dont:do not
+wont:will not
+howd:how did
+whatd:what did
+whend:when did
+whered:where did
+  `,
+      'word'
+    ),
   ];
 
+  // one entry per line, in a template string
+  const toList = str => str.trim().split('\n').map(s => s.trim());
+
+  // ['a', 'b'] → { a: true, b: true }
+  const toHash = list => Object.fromEntries(list.map(s => [s, true]));
+
   // number suffixes that are not units
-  const t = true;
-  var numberSuffixes = {
-    'st': t,
-    'nd': t,
-    'rd': t,
-    'th': t,
-    'am': t,
-    'pm': t,
-    'max': t,
-    '°': t,
-    's': t, // 1990s
-    'e': t, // 18e - french/spanish ordinal
-    'er': t, //french 1er
-    'ère': t, //''
-    'ème': t, //french 2ème
-  };
+  // s=1990s, e=18e french/spanish ordinal, er=french 1er, ère/ème=french 2ème
+  var numberSuffixes = toHash(toList(`
+st
+nd
+rd
+th
+am
+pm
+max
+°
+s
+e
+er
+ère
+ème
+`));
 
   var model$5 = {
     one: {
@@ -2014,12 +2071,12 @@
 
   // Log decisions before splicing replaces the original term.
   const contractionDebug = (term, expansion) => {
-    if (!debug$3.contractions || (debug$3.word && debug$3.word !== (term.normal || term.text).toLowerCase())) {
+    if (!debug$2.contractions || (debug$2.word && debug$2.word !== (term.normal || term.text).toLowerCase())) {
       return
     }
-    debug$3.rule = undefined;
+    debug$2.rule = undefined;
     const result = expansion ? '[' + expansion.map(word => yellow(`'${word}'`)).join(', ') + ']' : 'possessive (kept)';
-    console.log(`${debug$3.prefix || '   '}${yellow(JSON.stringify(term.text))} →  ${result}`); // eslint-disable-line no-console
+    console.log(`${debug$2.prefix || '   '}${yellow(JSON.stringify(term.text))} →  ${result}`); // eslint-disable-line no-console
   };
 
   // put n new words where 1 word was
@@ -2123,15 +2180,47 @@
     return [before, 'not']
   };
 
+  const twoApostrophes = /^(.+)'(t|d|ll)'ve$/;
+
+  // wouldn't've -> would not have,  i'd've -> i would have
+  const doubled = function (terms, i) {
+    const m = terms[i].normal.match(twoApostrophes);
+    if (m === null) {
+      return null
+    }
+    const head = m[1];
+    if (m[2] === 'd') {
+      return [head, 'would', 'have']
+    }
+    if (m[2] === 'll') {
+      return [head, 'will', 'have']
+    }
+    // n't've - but can't've, won't've
+    if (head === 'can') {
+      return ['can', 'not', 'have']
+    }
+    if (head === 'won') {
+      return ['will', 'not', 'have']
+    }
+    return [head.replace(/n$/, ''), 'not', 'have']
+  };
+
   const hasContraction = /'/;
   const isFeminine = /(e|é|aison|sion|tion)$/;
   const isMasculine = /(age|isme|acle|ege|oire)$/;
-  // l'amour
+  // l' words that end in e, but take le - accents are already stripped
+  const masculineE = new Set(['homme', 'arbre', 'espace', 'exemple', 'ordre', 'ange', 'etre', 'ete', 'empire', 'oncle', 'angle', 'article', 'orchestre', 'insecte', 'episode']);
+  // l' words that take la, without ending in e
+  const feminineEnd = /(eau|tion|sion)$/;
+  // the word after the apostrophe
+  const getAfter = (terms, i) => terms[i].normal.split(hasContraction)[1];
+
+  // l'amour, l'homme, l'eau
   const preL = (terms, i) => {
     // le/la
-    const after = terms[i].normal.split(hasContraction)[1];
+    const after = getAfter(terms, i);
     // quick french gender disambig (rough)
-    if (after && after.endsWith('e')) {
+    if (after && ((after.endsWith('e') && !masculineE.has(after)) || feminineEnd.test(after))) {
       return ['la', after]
     }
     return ['le', after]
@@ -2139,7 +2228,7 @@
 
   // d'amerique
   const preD = (terms, i) => {
-    const after = terms[i].normal.split(hasContraction)[1];
+    const after = getAfter(terms, i);
     // quick guess for noun-agreement (rough)
     if (after && isFeminine.test(after) && !isMasculine.test(after)) {
       return ['du', after]
@@ -2150,10 +2239,7 @@
   };
 
   // j'aime
-  const preJ = (terms, i) => {
-    const after = terms[i].normal.split(hasContraction)[1];
-    return ['je', after]
-  };
+  const preJ = (terms, i) => ['je', getAfter(terms, i)];
 
   var french = {
     preJ,
@@ -2170,7 +2256,7 @@
     let parts = term.text.match(isRange);
     if (parts !== null) {
       // 123-1234 is a phone number, not a number-range
-      if (term.tags.has('PhoneNumber') === true || phoneNum.test(term.text)) {
+      if (term.tags.has('PhoneNumber') || phoneNum.test(term.text)) {
         return null
       }
       return [parts[1], 'to', parts[2]]
@@ -2204,35 +2290,29 @@
   const byApostrophe = /'/;
   const numDash = /^[0-9][^-–—]*[-–—].*?[0-9]/;
 
-  // run tagger on our new implicit terms
-  const reTag = function (terms, view, start, len) {
-    const tmp = view.update();
-    tmp.document = [terms];
-    // offer to re-tag neighbours, too
-    let end = start + len;
-    if (start > 0) {
-      start -= 1;
-    }
-    if (terms[end]) {
-      end += 1;
-    }
-    tmp.ptrs = [[0, start, end]];
+  // poor-mans reindexing of this sentence only
+  const reIndex = function (terms) {
+    terms.forEach((t, i) => {
+      if (t.index) {
+        t.index[1] = i;
+      }
+    });
   };
 
   const byEnd = {
     // ain't
-    t: (terms, i) => apostropheT(terms, i),
+    t: apostropheT,
     // how'd
-    d: (terms, i) => _apostropheD(terms, i),
+    d: _apostropheD,
   };
 
   const byStart = {
     // j'aime
-    j: (terms, i) => french.preJ(terms, i),
+    j: french.preJ,
     // l'amour
-    l: (terms, i) => french.preL(terms, i),
+    l: french.preL,
     // d'amerique
-    d: (terms, i) => french.preD(terms, i),
+    d: french.preD,
   };
 
   // pull-apart known contractions from model
@@ -2256,11 +2336,14 @@
     return null
   };
 
-  const toDocs = function (words, view, term) {
-    contractionDebug(term, words);
+  // turn the words into terms, and put them where the contraction was
+  const expand$1 = function (words, view, document, n, i) {
+    contractionDebug(document[n][i], words);
     const doc = view.fromText(words.join(' '));
     doc.compute(['id', 'alias']);
-    return doc.docs[0]
+    words = doc.docs[0];
+    insertContraction(document, [n, i], words);
+    return words
   };
 
   // there's is usually [there, is]
@@ -2285,17 +2368,22 @@
     // let units = new Set(model.one.units || [])
     // each sentence
     document.forEach((terms, n) => {
+      const len = terms.length;
       // loop through terms backwards
       for (let i = terms.length - 1; i >= 0; i -= 1) {
+        // already expanded - this runs on the whole document, and must be re-runnable
+        if (terms[i].implicit) {
+          continue
+        }
         let before = null;
         let after = null;
-        if (byApostrophe.test(terms[i].normal) === true) {
+        if (byApostrophe.test(terms[i].normal)) {
           const res = terms[i].normal.split(byApostrophe);
           before = res[0];
           after = res[1];
         }
-        // any known-ones, like 'dunno'?
-        let words = knownOnes(list, terms[i], before, after);
+        // wouldn't've, then any known-ones, like 'dunno'
+        let words = doubled(terms, i) || knownOnes(list, terms[i], before, after);
         // ['foo', 's']
         if (!words && Object.hasOwn(byEnd, after)) {
           words = byEnd[after](terms, i, world);
@@ -2310,40 +2398,39 @@
         }
         // actually insert the new terms
         if (words) {
-          words = toDocs(words, view, terms[i]);
-          insertContraction(document, [n, i], words);
-          reTag(document[n], view, i, words.length);
+          expand$1(words, view, document, n, i);
           continue
         }
         // '44-2' has special care
         if (numDash.test(terms[i].normal)) {
           words = numberRange(terms, i);
           if (words) {
-            words = toDocs(words, view, terms[i]);
-            insertContraction(document, [n, i], words);
+            words = expand$1(words, view, document, n, i);
             methods.one.setTag(words, 'NumberRange', world); //add custom tag
             // is it a time-range, like '5-9pm'
             if (words[2] && words[2].tags.has('Time')) {
               methods.one.setTag([words[0]], 'Time', world, null, 'time-range');
             }
-            reTag(document[n], view, i, words.length);
           }
           continue
         }
         // split-apart '4km'
         words = numberUnit(terms, i, world);
         if (words) {
-          words = toDocs(words, view, terms[i]);
-          insertContraction(document, [n, i], words);
+          words = expand$1(words, view, document, n, i);
           methods.one.setTag([words[1]], 'Unit', world, null, 'contraction-unit');
         }
+      }
+      // new terms shift the indexes of any terms after them
+      if (terms.length !== len) {
+        reIndex(terms);
       }
     });
   };
 
   var compute$4 = { contractions: contractions$1 };
 
-  const plugin = {
+  const plugin$1 = {
     model: model$5,
     compute: compute$4,
     hooks: ['contractions'],
@@ -2356,63 +2443,38 @@
     const { frozenLex } = model.one;
     const multi = model.one._multiCache || {};
 
-    view.docs.forEach(terms => {
-      for (let i = 0; i < terms.length; i += 1) {
-        // basic lexicon lookup
-        const t = terms[i];
-        const word = t.machine || t.normal;
+    eachTerm(view.docs, (t, terms, i) => {
+      // basic lexicon lookup
+      const word = t.machine || t.normal;
 
-        // test a multi-word
-        if (multi[word] !== undefined && terms[i + 1]) {
-          const end = i + multi[word] - 1;
-          for (let k = end; k > i; k -= 1) {
-            const words = terms.slice(i, k + 1);
-            const str = words.map(term => term.machine || term.normal).join(' ');
-            // lookup frozen lexicon
-            if (Object.hasOwn(frozenLex, str) === true) {
-              setTag(words, frozenLex[str], world, false, '1-frozen-multi-lexicon');
-              words.forEach(term => (term.frozen = true));
-              continue
-            }
+      // test a multi-word
+      if (multi[word] !== undefined && terms[i + 1]) {
+        const end = i + multi[word] - 1;
+        for (let k = end; k > i; k -= 1) {
+          const words = terms.slice(i, k + 1);
+          const str = words.map(term => term.machine || term.normal).join(' ');
+          // lookup frozen lexicon
+          if (Object.hasOwn(frozenLex, str)) {
+            setTag(words, frozenLex[str], world, false, '1-frozen-multi-lexicon');
+            words.forEach(term => (term.frozen = true));
           }
         }
-        // test single word
-        if (frozenLex[word] !== undefined && Object.hasOwn(frozenLex, word)) {
-          setTag([t], frozenLex[word], world, false, '1-freeze-lexicon');
-          t.frozen = true;
-          continue
-        }
+      }
+      // test single word
+      if (frozenLex[word] !== undefined && Object.hasOwn(frozenLex, word)) {
+        setTag([t], frozenLex[word], world, false, '1-freeze-lexicon');
+        t.frozen = true;
       }
     });
   };
 
   const unfreeze = function (view) {
-    view.docs.forEach(ts => {
-      ts.forEach(term => {
-        delete term.frozen;
-      });
+    eachTerm(view.docs, term => {
+      delete term.frozen;
     });
     return view
   };
   var compute$3 = { frozen: freeze$1, freeze: freeze$1, unfreeze };
-
-  /* eslint-disable no-console */
-
-  const debug$2 = function (view) {
-    view.docs.forEach(terms => {
-      console.log(blue('\n  ╭─────────'));
-      terms.forEach(t => {
-        let str = `  ${i$1(dim('│'))}  `;
-        const txt = t.implicit || t.text || '-';
-        if (t.frozen === true) {
-          str += `${blue(txt)} ❄️`;
-        } else {
-          str += i$1(dim(txt));
-        }
-        console.log(str);
-      });
-    });
-  };
 
   var freeze = {
     // add .compute('freeze')
@@ -2422,18 +2484,16 @@
       const methods = world.methods.one;
       // add @isFrozen method
       methods.termMethods.isFrozen = term => term.frozen === true;
-      // adds `.debug('frozen')`
-      methods.debug.freeze = debug$2;
-      methods.debug.frozen = debug$2;
+      // `.debug('frozen')` is the tags view, which marks frozen terms
+      methods.debug.freeze = view => methods.debug.tags(view);
+      methods.debug.frozen = methods.debug.freeze;
     },
 
     api: function (View) {
       // set all terms to reject any desctructive tags
       View.prototype.freeze = function () {
-        this.docs.forEach(ts => {
-          ts.forEach(term => {
-            term.frozen = true;
-          });
+        eachTerm(this.docs, term => {
+          term.frozen = true;
         });
         return this
       };
@@ -2469,7 +2529,7 @@
         }
         const str = words.map(term => term.machine || term.normal).join(' ');
         // lookup regular lexicon
-        if (Object.hasOwn(lexicon, str) === true) {
+        if (Object.hasOwn(lexicon, str)) {
           const tag = lexicon[str];
           // 'is off-white' is not the phrasal verb 'is off'.
           if (tag && tag.includes('PhrasalVerb') && words[words.length - 1].post === '-') {
@@ -2488,7 +2548,7 @@
     return null
   };
 
-  const prefix$1 = /^(under|over|mis|re|un|dis|semi|pre|post)-?/;
+  const prefix$2 = /^(under|over|mis|re|un|dis|semi|pre|post)-?/;
   // anti|non|extra|inter|intra|over
   const allowPrefix = new Set(['Verb', 'Infinitive', 'PastTense', 'Gerund', 'PresentTense', 'Adjective', 'Participle']);
 
@@ -2521,8 +2581,8 @@
       }
     }
     // prefixing for verbs/adjectives
-    if (prefix$1.test(word) === true) {
-      const stem = word.replace(prefix$1, '');
+    if (prefix$2.test(word)) {
+      const stem = word.replace(prefix$2, '');
       if (Object.hasOwn(lexicon, stem) && stem.length > 3) {
         // only allow prefixes for verbs/adjectives
         if (allowPrefix.has(lexicon[stem])) {
@@ -2540,14 +2600,12 @@
   const lexicon$4 = function (view) {
     const world = view.world;
     // loop through our terms
-    view.docs.forEach(terms => {
-      for (let i = 0; i < terms.length; i += 1) {
-        if (terms[i].tags.size === 0) {
-          let found = null;
-          found ||= multiWord(terms, i, world);
-          // lookup known words
-          found ||= checkLexicon(terms, i, world);
-        }
+    eachTerm(view.docs, (term, terms, i) => {
+      if (term.tags.size === 0) {
+        let found = null;
+        found ||= multiWord(terms, i, world);
+        // lookup known words
+        found ||= checkLexicon(terms, i, world);
       }
     });
   };
@@ -2599,9 +2657,9 @@
       return
     }
     // normalize tag vals
-    Object.keys(words).forEach(k => {
-      if (typeof words[k] === 'string' && words[k].startsWith('#')) {
-        words[k] = words[k].replace(/^#/, '');
+    Object.entries(words).forEach(([k, v]) => {
+      if (typeof v === 'string' && v.startsWith('#')) {
+        words[k] = v.replace(/^#/, '');
       }
     });
     // these words go into a seperate lexicon
@@ -2746,14 +2804,14 @@
 
   const cacheMiss = function (words, cache) {
     for (let i = 0; i < words.length; i += 1) {
-      if (cache.has(words[i]) === true) {
+      if (cache.has(words[i])) {
         return false
       }
     }
     return true
   };
 
-  const scan = function (view, trie, opts) {
+  const scan$1 = function (view, trie, opts) {
     let results = [];
     opts.form ||= 'normal';
     const docs = view.docs;
@@ -2777,11 +2835,7 @@
     return view.update(results)
   };
 
-  const isObject$4 = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
-  };
-
-  function api$6 (View) {
+  function api$e (View) {
 
     /** find all matches in this document */
     View.prototype.lookup = function (input, opts = {}) {
@@ -2791,8 +2845,8 @@
       if (typeof input === 'string') {
         input = [input];
       }
-      const trie = isObject$4(input) ? input : buildTrie(input, this.world);
-      let res = scan(this, trie, opts);
+      const trie = isObject$1(input) ? input : buildTrie(input, this.world);
+      let res = scan$1(this, trie, opts);
       res = res.settle();
       return res
     };
@@ -2837,8 +2891,8 @@
   // add alias
   lib$4.compile = lib$4.buildTrie;
 
-  var lookup = {
-    api: api$6,
+  var lookup$1 = {
+    api: api$e,
     lib: lib$4
   };
 
@@ -2882,36 +2936,41 @@
     return regs
   };
 
-  const isObject$3 = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
+  // did they pass-in a compromise object?
+  const isView = val => val && isObject$1(val) && val.isView === true;
+
+  const isNet = val => val && isObject$1(val) && val.isNet === true;
+
+  // sweep options when only finding, not tagging
+  const noTag = { tagger: false };
+
+  // parse the match-syntax, then run it over the docs
+  const doMatch = (view, regs, group, opts, justOne) => {
+    regs = parseRegs(regs, opts, view.world);
+    return view.methods.one.match(view.docs, { regs, group, justOne }, view._cache)
   };
 
-  // did they pass-in a compromise object?
-  const isView = val => val && isObject$3(val) && val.isView === true;
-
-  const isNet = val => val && isObject$3(val) && val.isNet === true;
+  // turn match results into a view
+  const asView = (view, res) => {
+    const { ptrs, byGroup } = fixPointers(res, view.fullPointer);
+    const out = view.toView(ptrs);
+    out._groups = byGroup;
+    return out
+  };
 
   const match$1 = function (regs, group, opts) {
-    const one = this.methods.one;
     // support param as view object
     if (isView(regs)) {
       return this.intersection(regs)
     }
     // support a compiled set of matches
     if (isNet(regs)) {
-      return this.sweep(regs, { tagger: false }).view.settle()
+      return this.sweep(regs, noTag).view.settle()
     }
-    regs = parseRegs(regs, opts, this.world);
-    const todo = { regs, group };
-    const res = one.match(this.docs, todo, this._cache);
-    const { ptrs, byGroup } = fixPointers(res, this.fullPointer);
-    const view = this.toView(ptrs);
-    view._groups = byGroup;
-    return view
+    return asView(this, doMatch(this, regs, group, opts))
   };
 
   const matchOne = function (regs, group, opts) {
-    const one = this.methods.one;
     // support at view as a param
     if (isView(regs)) {
       return this.intersection(regs).eq(0)
@@ -2920,80 +2979,38 @@
     if (isNet(regs)) {
       return this.sweep(regs, { tagger: false, matchOne: true }).view
     }
-    regs = parseRegs(regs, opts, this.world);
-    const todo = { regs, group, justOne: true };
-    const res = one.match(this.docs, todo, this._cache);
-    const { ptrs, byGroup } = fixPointers(res, this.fullPointer);
-    const view = this.toView(ptrs);
-    view._groups = byGroup;
-    return view
+    return asView(this, doMatch(this, regs, group, opts, true))
   };
 
-  const has = function (regs, group, opts) {
-    const one = this.methods.one;
+  const has$4 = function (regs, group, opts) {
     // support view as input
     if (isView(regs)) {
-      const ptrs = this.intersection(regs).fullPointer;
-      return ptrs.length > 0
+      return this.intersection(regs).fullPointer.length > 0
     }
     // support a compiled set of matches
     if (isNet(regs)) {
-      return this.sweep(regs, { tagger: false }).view.found
+      return this.sweep(regs, noTag).view.found
     }
-    regs = parseRegs(regs, opts, this.world);
-    const todo = { regs, group, justOne: true };
-    const ptrs = one.match(this.docs, todo, this._cache).ptrs;
-    return ptrs.length > 0
+    return doMatch(this, regs, group, opts, true).ptrs.length > 0
   };
 
-  // 'if'
-  const ifFn = function (regs, group, opts) {
-    const one = this.methods.one;
+  // keep only the matches that do (or don't) contain this match
+  const ifBy = want => function (regs, group, opts) {
     // support view as input
     if (isView(regs)) {
-      return this.filter(m => m.intersection(regs).found)
+      return this.filter(m => m.intersection(regs).found === want)
     }
     // support a compiled set of matches
     if (isNet(regs)) {
-      const m = this.sweep(regs, { tagger: false }).view.settle();
-      return this.if(m) //recurse with result
-    }
-    regs = parseRegs(regs, opts, this.world);
-    const todo = { regs, group, justOne: true };
-    let ptrs = this.fullPointer;
-    const cache = this._cache || [];
-    ptrs = ptrs.filter((ptr, i) => {
-      const m = this.update([ptr]);
-      const res = one.match(m.docs, todo, cache[i]).ptrs;
-      return res.length > 0
-    });
-    const view = this.update(ptrs);
-    // try and reconstruct the cache
-    if (this._cache) {
-      view._cache = ptrs.map(ptr => cache[ptr[0]]);
-    }
-    return view
-  };
-
-  const ifNo = function (regs, group, opts) {
-    const { methods } = this;
-    const one = methods.one;
-    // support a view object as input
-    if (isView(regs)) {
-      return this.filter(m => !m.intersection(regs).found)
-    }
-    // support a compiled set of matches
-    if (isNet(regs)) {
-      const m = this.sweep(regs, { tagger: false }).view.settle();
-      return this.ifNo(m)
+      const m = this.sweep(regs, noTag).view.settle();
+      return this.filter(v => v.intersection(m).found === want)
     }
     // otherwise parse the match string
     regs = parseRegs(regs, opts, this.world);
+    const todo = { regs, group, justOne: true };
     const cache = this._cache || [];
     const view = this.filter((m, i) => {
-      const todo = { regs, group, justOne: true };
-      const ptrs = one.match(m.docs, todo, cache[i]).ptrs;
-      return ptrs.length === 0
+      return (this.methods.one.match(m.docs, todo, cache[i]).ptrs.length > 0) === want
     });
     // try to reconstruct the cache
     if (this._cache) {
@@ -3002,98 +3019,164 @@
     return view
   };
 
-  var match$2 = { matchOne, match: match$1, has, if: ifFn, ifNo };
+  var match$2 = { matchOne, match: match$1, has: has$4, if: ifBy(true), ifNo: ifBy(false) };
 
-  const before = function (regs, group, opts) {
-    const { indexN } = this.methods.one.pointer;
-    const pre = [];
-    const byN = indexN(this.fullPointer);
+  // the words before (or after) each match, in its sentence
+  const lookaround = function (view, isAfter, regs, group, opts) {
+    const { indexN } = view.methods.one.pointer;
+    const { document } = view;
+    const dir = isAfter ? -1 : 1;
+    const ptrs = [];
+    const byN = indexN(view.fullPointer);
     Object.keys(byN).forEach(k => {
-      // check only the earliest match in the sentence
-      const first = byN[k].sort((a, b) => (a[1] > b[1] ? 1 : -1))[0];
-      if (first[1] > 0) {
-        pre.push([first[0], 0, first[1]]);
+      // check only the earliest (or latest) match in the sentence
+      const [n, start, end] = byN[k].sort((a, b) => (a[1] > b[1] ? dir : -dir))[0];
+      if (isAfter) {
+        if (end < document[n].length) {
+          ptrs.push([n, end, document[n].length]);
+        }
+      } else if (start > 0) {
+        ptrs.push([n, 0, start]);
       }
     });
-    const preWords = this.toView(pre);
+    const words = view.toView(ptrs);
     if (!regs) {
-      return preWords
+      return words
     }
-    return preWords.match(regs, group, opts)
+    return words.match(regs, group, opts)
   };
 
-  const after = function (regs, group, opts) {
-    const { indexN } = this.methods.one.pointer;
-    const post = [];
-    const byN = indexN(this.fullPointer);
-    const document = this.document;
-    Object.keys(byN).forEach(k => {
-      // check only the latest match in the sentence
-      const last = byN[k].sort((a, b) => (a[1] > b[1] ? -1 : 1))[0];
-      const [n, , end] = last;
-      if (end < document[n].length) {
-        post.push([n, end, document[n].length]);
-      }
-    });
-    const postWords = this.toView(post);
-    if (!regs) {
-      return postWords
-    }
-    return postWords.match(regs, group, opts)
-  };
-
-  const growLeft = function (regs, group, opts) {
+  // extend each match left (or right), while the terms beside it match
+  const growSide = function (view, isRight, regs, group, opts) {
     if (typeof regs === 'string') {
-      regs = this.world.methods.one.parseMatch(regs, opts, this.world);
+      regs = view.world.methods.one.parseMatch(regs, opts, view.world);
     }
-    regs[regs.length - 1].end = true; // ensure matches are beside us ←
-    const ptrs = this.fullPointer;
-    this.forEach((m, n) => {
-      const more = m.before(regs, group);
+    // ensure matches are beside us
+    if (isRight) {
+      regs[0].start = true;
+    } else {
+      regs[regs.length - 1].end = true;
+    }
+    const ptrs = view.fullPointer;
+    view.forEach((m, n) => {
+      const more = isRight ? m.after(regs, group) : m.before(regs, group);
       if (more.found) {
         const terms = more.terms();
-        ptrs[n][1] -= terms.length;
-        ptrs[n][3] = terms.docs[0][0].id;
+        if (isRight) {
+          ptrs[n][2] += terms.length;
+          ptrs[n][4] = null; //remove end-id
+        } else {
+          ptrs[n][1] -= terms.length;
+          ptrs[n][3] = terms.docs[0][0].id;
+        }
       }
     });
-    return this.update(ptrs)
+    return view.update(ptrs)
   };
 
-  const growRight = function (regs, group, opts) {
-    if (typeof regs === 'string') {
-      regs = this.world.methods.one.parseMatch(regs, opts, this.world);
-    }
-    regs[0].start = true; // ensure matches are beside us →
-    const ptrs = this.fullPointer;
-    this.forEach((m, n) => {
-      const more = m.after(regs, group);
-      if (more.found) {
-        const terms = more.terms();
-        ptrs[n][2] += terms.length;
-        ptrs[n][4] = null; //remove end-id
-      }
-    });
-    return this.update(ptrs)
+  // bind a direction to a method
+  const side = (fn, flag) => function (regs, group, opts) {
+    return fn(this, flag, regs, group, opts)
   };
 
   const grow = function (regs, group, opts) {
     return this.growRight(regs, group, opts).growLeft(regs, group, opts)
   };
 
-  var lookaround = { before, after, growLeft, growRight, grow };
-
-  const combine = function (left, right) {
-    return [left[0], left[1], right[2]]
+  var lookaround$1 = {
+    before: side(lookaround, false),
+    after: side(lookaround, true),
+    growLeft: side(growSide, false),
+    growRight: side(growSide, true),
+    grow,
   };
 
-  const getDoc$2 = (reg, view, group) => {
+  // do the pointers intersect?
+  const doesOverlap = function (a, b) {
+    if (a[0] !== b[0]) {
+      return false
+    }
+    const [, startA, endA] = a;
+    const [, startB, endB] = b;
+    // [a,a,a,-,-,-,]
+    // [-,-,b,b,b,-,]
+    if (startA <= startB && endA > startB) {
+      return true
+    }
+    // [-,-,-,a,a,-,]
+    // [-,-,b,b,b,-,]
+    if (startB <= startA && endB > startA) {
+      return true
+    }
+    return false
+  };
+
+  // get widest min/max
+  const getExtent = function (ptrs) {
+    let min = ptrs[0][1];
+    let max = ptrs[0][2];
+    ptrs.forEach(ptr => {
+      if (ptr[1] < min) {
+        min = ptr[1];
+      }
+      if (ptr[2] > max) {
+        max = ptr[2];
+      }
+    });
+    return [ptrs[0][0], min, max]
+  };
+
+  // collect pointers by sentence number
+  const indexN = function (ptrs) {
+    const byN = {};
+    ptrs.forEach(ref => {
+      byN[ref[0]] ||= [];
+      byN[ref[0]].push(ref);
+    });
+    return byN
+  };
+
+  // remove exact duplicates
+  const uniquePtrs = function (arr) {
+    const obj = {};
+    for (let i = 0; i < arr.length; i += 1) {
+      obj[arr[i].join(',')] = arr[i];
+    }
+    return Object.values(obj)
+  };
+
+  // turn a match-string, array, or view into a view
+  const getDoc$1 = (reg, view, group) => {
     if (typeof reg === 'string' || Array.isArray(reg)) {
       return view.match(reg, group)
     }
     if (!reg) {
       return view.none()
     }
+    // support pre-parsed reg object
     return reg
+  };
+
+  // a before b
+  // console.log(doesOverlap([0, 0, 4], [0, 2, 5]))
+  // // b before a
+  // console.log(doesOverlap([0, 3, 4], [0, 1, 5]))
+  // // disjoint
+  // console.log(doesOverlap([0, 0, 3], [0, 4, 5]))
+  // neighbours
+  // console.log(doesOverlap([0, 1, 3], [0, 3, 5]))
+  // console.log(doesOverlap([0, 3, 5], [0, 1, 3]))
+
+  // console.log(
+  //   getExtent([
+  //     [0, 3, 4],
+  //     [0, 4, 5],
+  //     [0, 1, 2],
+  //   ])
+  // )
+
+  const combine = function (left, right) {
+    return [left[0], left[1], right[2]]
   };
 
   const addIds$1 = function (ptr, view) {
@@ -3107,78 +3190,55 @@
     return ptr
   };
 
+  // split each match, then collect the pieces into pointers
+  const split = function (view, m, group, collect) {
+    const { splitAll } = view.methods.one.pointer;
+    const splits = getDoc$1(m, view, group).fullPointer;
+    const all = splitAll(view.fullPointer, splits);
+    const res = collect(all).filter(p => p).map(p => addIds$1(p, view));
+    return view.update(res)
+  };
+
   const methods$f = {};
   // [before], [match], [after]
   methods$f.splitOn = function (m, group) {
-    const { splitAll } = this.methods.one.pointer;
-    const splits = getDoc$2(m, this, group).fullPointer;
-    const all = splitAll(this.fullPointer, splits);
-    let res = [];
-    all.forEach(o => {
-      res.push(o.passthrough);
-      res.push(o.before);
-      res.push(o.match);
-      res.push(o.after);
-    });
-    res = res.filter(p => p);
-    res = res.map(p => addIds$1(p, this));
-    return this.update(res)
+    return split(this, m, group, all => all.flatMap(o => [o.passthrough, o.before, o.match, o.after]))
   };
 
   // [before], [match after]
   methods$f.splitBefore = function (m, group) {
-    const { splitAll } = this.methods.one.pointer;
-    const splits = getDoc$2(m, this, group).fullPointer;
-    const all = splitAll(this.fullPointer, splits);
-    // repair matches to favor [match, after]
-    // - instead of [before, match]
-    for (let i = 0; i < all.length; i += 1) {
-      // move a before to a preceding after
-      if (!all[i].after && all[i + 1]?.before) {
-        // ensure it's from the same original sentence
-        if (all[i].match && all[i].match[0] === all[i + 1].before[0]) {
-          all[i].after = all[i + 1].before;
-          delete all[i + 1].before;
+    return split(this, m, group, all => {
+      // repair matches to favor [match, after]
+      // - instead of [before, match]
+      for (let i = 0; i < all.length; i += 1) {
+        // move a before to a preceding after
+        if (!all[i].after && all[i + 1]?.before) {
+          // ensure it's from the same original sentence
+          if (all[i].match && all[i].match[0] === all[i + 1].before[0]) {
+            all[i].after = all[i + 1].before;
+            delete all[i + 1].before;
+          }
         }
       }
-    }
-
-    let res = [];
-    all.forEach(o => {
-      res.push(o.passthrough);
-      res.push(o.before);
-      // a, [x, b]
-      if (o.match && o.after) {
-        res.push(combine(o.match, o.after));
-      } else {
+      return all.flatMap(o => {
+        // a, [x, b]
+        if (o.match && o.after) {
+          return [o.passthrough, o.before, combine(o.match, o.after)]
+        }
         // a, [x], b
-        res.push(o.match);
-      }
-    });
-    res = res.filter(p => p);
-    res = res.map(p => addIds$1(p, this));
-    return this.update(res)
+        return [o.passthrough, o.before, o.match]
+      })
+    })
   };
 
   // [before match], [after]
   methods$f.splitAfter = function (m, group) {
-    const { splitAll } = this.methods.one.pointer;
-    const splits = getDoc$2(m, this, group).fullPointer;
-    const all = splitAll(this.fullPointer, splits);
-    let res = [];
-    all.forEach(o => {
-      res.push(o.passthrough);
+    return split(this, m, group, all => all.flatMap(o => {
       if (o.before && o.match) {
-        res.push(combine(o.before, o.match));
-      } else {
-        res.push(o.before);
-        res.push(o.match);
+        return [o.passthrough, combine(o.before, o.match), o.after]
       }
-      res.push(o.after);
-    });
-    res = res.filter(p => p);
-    res = res.map(p => addIds$1(p, this));
-    return this.update(res)
+      return [o.passthrough, o.before, o.match, o.after]
+    }))
   };
   methods$f.split = methods$f.splitAfter;
 
@@ -3238,7 +3298,7 @@
     },
   };
 
-  const methods$d = { ...match$2, ...lookaround, ...methods$f, ...methods$e };
+  const methods$d = { ...match$2, ...lookaround$1, ...methods$f, ...methods$e };
   // aliases
   methods$d.lookBehind = methods$d.before;
   methods$d.lookBefore = methods$d.before;
@@ -3253,9 +3313,9 @@
 
   // Split parenthesized match blocks without retrying long rejected prefixes or
   // bodies. Preserve the original grammar, including its greedy capture header.
-  const prefix = new Set('!~[^');
-  const suffix = new Set('?]+*$~');
-  const whitespace$1 = /\s/;
+  const prefix$1 = new Set('!~[^');
+  const suffix$1 = new Set('?]+*$~{},0123456789');
+  const whitespace$2 = /\s/;
 
   const splitGroups = str => {
     if (!str.includes('(') || !str.includes(')')) return [str]
@@ -3267,19 +3327,20 @@
     let close = -1;
     let capture = 0;
     for (let i = length - 1; i >= 0; i--) {
-      afterSuffix[i] = suffix.has(str[i]) ? afterSuffix[i + 1] : i;
+      afterSuffix[i] = suffix$1.has(str[i]) ? afterSuffix[i + 1] : i;
       if (str[i] === ')') close = i;
       if (str[i] === '(' && close >= i + 3 && str[close - 1] !== '\\') {
         const end = afterSuffix[close + 1];
-        if (end === length || whitespace$1.test(str[end])) bodyEnd[i] = end;
+        if (end === length || whitespace$2.test(str[end])) bodyEnd[i] = end;
       }
       // The optional <...> header cannot cross another '<', and prefers the
       // rightmost '>' which is followed by a valid parenthesized block.
       if (str[i] === '<') {
         captureEnd[i] = capture;
         capture = 0;
-      } else if (str[i] === '>' && !capture && bodyEnd[i + 1]) {
-        capture = bodyEnd[i + 1];
+      } else if (str[i] === '>' && !capture) {
+        // the block may be negative - [<name>!(a|b)]
+        capture = bodyEnd[str[i + 1] === '!' ? i + 2 : i + 1] || 0;
       }
     }
     const parts = [];
@@ -3287,7 +3348,7 @@
     let i = 0;
     while (i < length) {
       const start = i;
-      while (i < length && prefix.has(str[i])) i++;
+      while (i < length && prefix$1.has(str[i])) i++;
       const end = str[i] === '<' ? captureEnd[i] : bodyEnd[i];
       if (end) {
         parts.push(str.slice(previous, start), str.slice(start, end));
@@ -3302,17 +3363,77 @@
     return parts
   };
 
-  // match  'foo /yes/' and not 'foo/no/bar'
-  const bySlashes = /(?:^|\s)([![^]*(?:<[^<]*>)?\/.*?[^\\/]\/[?\]+*$~]*)(?:\s|$)/;
-  // okay
-  const byWord = / /g;
+  // Split out /regex/ tokens - 'foo /yes/' and not 'foo/no/bar' - in linear time.
+  // Has the grammar of this pattern, which rescans the line for each rejected opener:
+  // (?:^|\s)([![^]*(?:<[^<]*>)?\/.*?[^\\/]\/[?\]+*$~]*)(?=\s|$)
+  const prefix = new Set('![^');
+  const suffix = new Set('?]+*$~');
+  const newline = new Set('\n\r  '); // what '.' can't cross
+  const whitespace$1 = /\s/;
+
+  const splitRegs = str => {
+    if (!str.includes('/')) {
+      return [str]
+    }
+    const length = str.length;
+    const afterSuffix = new Uint32Array(length + 1);
+    const ends = new Uint32Array(length); // a token's end, by its opening '/' or '<'
+    afterSuffix[length] = length;
+    let close = 0; // the nearest valid closing, for a body starting at i+1
+    let capture = 0; // the rightmost valid '>' wins, and it can't cross another '<'
+    for (let i = length - 1; i >= 0; i--) {
+      if (str[i] === '/') {
+        ends[i] = close;
+      }
+      afterSuffix[i] = suffix.has(str[i]) ? afterSuffix[i + 1] : i;
+      if (newline.has(str[i])) {
+        close = 0;
+      }
+      if (str[i + 1] === '/' && str[i] !== '/' && str[i] !== '\\') {
+        const end = afterSuffix[i + 2];
+        if (end === length || whitespace$1.test(str[end])) {
+          close = end;
+        }
+      }
+      if (str[i] === '<') {
+        ends[i] = capture;
+        capture = 0;
+      } else if (str[i] === '>' && !capture && str[i + 1] === '/') {
+        capture = ends[i + 1];
+      }
+    }
+    const parts = [];
+    let previous = 0;
+    // -1 stands in for the '^' start
+    for (let i = -1; i < length; i++) {
+      if (i === -1 || whitespace$1.test(str[i])) {
+        let start = i + 1;
+        while (prefix.has(str[start])) {
+          start++;
+        }
+        const end = ends[start];
+        if (end) {
+          parts.push(str.slice(previous, Math.max(i, 0)), str.slice(i + 1, end));
+          // the whitespace after this token can also open the next one
+          previous = end + 1;
+          i = end - 1;
+        }
+      }
+    }
+    parts.push(str.slice(previous));
+    return parts
+  };
+
+  // any whitespace separates terms, the same as the tokenizer
+  const byWord$1 = /\s+/;
 
   const isBlock = str => {
-    return /^[![^]*(<[^<]*>)?\(/.test(str) && /\)[?\]+*$~]*$/.test(str)
+    return /^[![^]*(<[^<]*>)?!?\(/.test(str) && /\)[?\]+*$~{},0-9]*$/.test(str)
   };
   const isReg = str => {
     return /^[![^]*(<[^<]*>)?\//.test(str) && /\/[?\]+*$~]*$/.test(str)
   };
+  const never = () => false;
 
   const cleanUp = function (arr) {
     arr = arr.map(str => str.trim());
@@ -3320,32 +3441,29 @@
     return arr
   };
 
-  const parseBlocks = function (txt) {
+  const parseBlocks = function (txt, opts = {}) {
+    // {noRegex} - slashes are plain characters
+    const isRegex = opts.noRegex ? never : isReg;
     // parse by /regex/ first
-    const arr = txt.split(bySlashes);
+    const arr = opts.noRegex ? [txt] : splitRegs(txt);
     let res = [];
     // parse by (blocks), next
     arr.forEach(str => {
-      if (isReg(str)) {
+      if (isRegex(str)) {
         res.push(str);
         return
       }
       res = res.concat(splitGroups(str));
     });
     res = cleanUp(res);
-    // split by spaces, now
-    let final = [];
-    res.forEach(str => {
-      if (isBlock(str)) {
-        final.push(str);
-      } else if (isReg(str)) {
-        final.push(str);
-      } else {
-        final = final.concat(str.split(byWord));
+    // split by spaces, now - but not inside (blocks) or /regexes/
+    const final = res.flatMap(str => {
+      if (isBlock(str) || isRegex(str)) {
+        return str
       }
+      return str.split(byWord$1)
     });
-    final = cleanUp(final);
-    return final
+    return cleanUp(final)
   };
 
   const hasMinMax = /\{([0-9]+)?(, *[0-9]*)?\}/;
@@ -3380,6 +3498,8 @@
     str = stripEnd(str);
     return str
   };
+  // is the token wrapped in these chars, like (foo)
+  const wrapped = (str, a, b = a) => start(str) === a && end(str) === b;
   //
   const parseToken = function (w, opts, aliases) {
     const obj = {};
@@ -3423,12 +3543,14 @@
         }
       }
       //back-flags
-      if (end(w) === '+') {
+      if (end(w) === '+' && !w.endsWith('\\+')) {
         obj.greedy = true;
         w = stripEnd(w);
       }
-      if (w !== '*' && end(w) === '*' && w !== '\\*') {
+      // 'foo*' is zero or more
+      if (w !== '*' && end(w) === '*' && !w.endsWith('\\*')) {
         obj.greedy = true;
+        obj.optional = true;
         w = stripEnd(w);
       }
       if (start(w) === '!') {
@@ -3437,18 +3559,18 @@
         w = stripStart(w);
       }
       //soft-match
-      if (start(w) === '~' && end(w) === '~' && w.length > 2) {
+      if (wrapped(w, '~') && w.length > 2) {
         w = stripBoth(w);
         obj.fuzzy = true;
         obj.min = opts.fuzzy ?? 0.85;
-        if (/\(/.test(w) === false) {
+        if (!/\(/.test(w)) {
           obj.word = w;
           return obj
         }
       }
 
-      //regex
-      if (start(w) === '/' && end(w) === '/') {
+      //regex - {noRegex} leaves it as a plain word, to avoid redos from user-input
+      if (wrapped(w, '/') && w.length > 2 && !opts.noRegex) {
         w = stripBoth(w);
         if (opts.caseSensitive) {
           obj.use = 'text';
@@ -3458,7 +3580,7 @@
       }
 
       // support foo{1,9}
-      if (hasMinMax.test(w) === true) {
+      if (hasMinMax.test(w)) {
         w = w.replace(hasMinMax, (_a, b, c) => {
           if (c === undefined) {
             // '{3}'	Exactly three times
@@ -3488,7 +3610,7 @@
       }
 
       //wrapped-flags
-      if (start(w) === '(' && end(w) === ')') {
+      if (wrapped(w, '(', ')')) {
         // support (one && two)
         if (andSign.test(w)) {
           obj.choices = w.split(andSign);
@@ -3506,13 +3628,13 @@
         obj.choices = obj.choices.filter(s => s);
         //recursion alert!
         obj.choices = obj.choices.map(str => {
-          return str.split(/ /g).map(s => parseToken(s, opts, aliases))
+          return str.split(/\s+/).map(s => parseToken(s, opts, aliases))
         });
         w = '';
       }
 
       //root/sense overloaded
-      if (start(w) === '{' && end(w) === '}') {
+      if (wrapped(w, '{', '}')) {
         w = stripBoth(w);
         // obj.sense = w
         obj.root = w;
@@ -3533,13 +3655,13 @@
         return obj
       }
       //chunks
-      if (start(w) === '<' && end(w) === '>') {
+      if (wrapped(w, '<', '>')) {
         w = stripBoth(w);
         obj.chunk = titleCase$1(w);
         obj.greedy = true;
         return obj
       }
-      if (start(w) === '%' && end(w) === '%') {
+      if (wrapped(w, '%')) {
         w = stripBoth(w);
         obj.switch = w;
         return obj
@@ -3575,6 +3697,8 @@
       //somehow handle encoded-chars?
       w = w.replace('\\*', '*');
       w = w.replace('\\.', '.');
+      w = w.replace('\\+', '+');
+      w = w.replace('\\/', '/');
       if (opts.caseSensitive) {
         obj.use = 'text';
       } else {
@@ -3628,12 +3752,12 @@
     }
     //letter-number 'aug-20'
     const reg = /^([a-z\u00C0-\u00FF`"'/]+)[-–—]([a-z0-9\u00C0-\u00FF].*)/i;
-    if (reg.test(str) === true) {
+    if (reg.test(str)) {
       return true
     }
     //number-letter '20-aug'
     const reg2 = /^[('"]?([0-9]{1,4})[-–—]([a-z\u00C0-\u00FF`"'/-]+[)'"]?$)/i;
-    if (reg2.test(str) === true) {
+    if (reg2.test(str)) {
       return true
     }
     return false
@@ -3677,33 +3801,17 @@
     return regs
   };
 
-  // add all conjugations of this verb
-  const addVerbs = function (token, world) {
-    const { all } = world.methods.two.transform.verb || {};
-    const str = token.root;
+  // add all inflections of this verb/noun/adjective
+  const inflect = function (token, world, kind, fallback) {
+    const { all } = world.methods.two.transform[kind] || {};
     if (!all) {
-      return []
-    }
-    return all(str, world.model)
-  };
-
-  // add all inflections of this noun
-  const addNoun = function (token, world) {
-    const { all } = world.methods.two.transform.noun || {};
-    if (!all) {
-      return [token.root]
+      return fallback
     }
     return all(token.root, world.model)
   };
 
-  // add all inflections of this adjective
-  const addAdjective = function (token, world) {
-    const { all } = world.methods.two.transform.adjective || {};
-    if (!all) {
-      return [token.root]
-    }
-    return all(token.root, world.model)
-  };
+  // explicitly-set POS - '{sweet/adjective}'
+  const byPos = { Verb: 'verb', Noun: 'noun', Adjective: 'adjective' };
 
   // turn '{walk}' into 'walking', 'walked', etc
   const inflectRoot = function (regs, world) {
@@ -3714,20 +3822,18 @@
         // check if compromise/two is loaded
         if (world.methods.two && world.methods.two.transform) {
           let choices = [];
-          // have explicitly set from POS - '{sweet/adjective}'
           if (token.pos) {
-            if (token.pos === 'Verb') {
-              choices = choices.concat(addVerbs(token, world));
-            } else if (token.pos === 'Noun') {
-              choices = choices.concat(addNoun(token, world));
-            } else if (token.pos === 'Adjective') {
-              choices = choices.concat(addAdjective(token, world));
+            if (Object.hasOwn(byPos, token.pos)) {
+              const kind = byPos[token.pos];
+              choices = inflect(token, world, kind, kind === 'verb' ? [] : [token.root]);
             }
           } else {
             // do verb/noun/adj by default
-            choices = choices.concat(addVerbs(token, world));
-            choices = choices.concat(addNoun(token, world));
-            choices = choices.concat(addAdjective(token, world));
+            choices = [
+              ...inflect(token, world, 'verb', []),
+              ...inflect(token, world, 'noun', [token.root]),
+              ...inflect(token, world, 'adjective', [token.root]),
+            ];
           }
           choices = choices.filter(str => str);
           if (choices.length > 0) {
@@ -3849,7 +3955,7 @@
     if (typeof input === 'number') {
       input = String(input); //go for it?
     }
-    let tokens = parseBlocks(input);
+    let tokens = parseBlocks(input, opts);
     //turn them into objects
     tokens = tokens.map(str => parseToken(str, opts, world.model.one.tagAliases));
     // '~re-do~'
@@ -3878,15 +3984,15 @@
         continue
       }
       // is the word missing from the cache?
-      if (reg.word !== undefined && cache.has(reg.word) === false) {
+      if (reg.word !== undefined && !cache.has(reg.word)) {
         return true
       }
       // is the tag missing?
-      if (reg.tag !== undefined && cache.has('#' + reg.tag) === false) {
+      if (reg.tag !== undefined && !cache.has('#' + reg.tag)) {
         return true
       }
       // are all of the fast-or words missing?
-      if (reg.fastOr !== undefined && anyIntersection(reg.fastOr, cache) === false) {
+      if (reg.fastOr !== undefined && !anyIntersection(reg.fastOr, cache)) {
         return true
       }
     }
@@ -3973,7 +4079,7 @@
   const endQuote = /([\u0022\uFF02\u0027\u201D\u2019\u00BB\u203A\u2032\u2033\u2034\u301E\u00B4])/;
 
   const hasHyphen = /^[-–—]$/;
-  const hasDash$1 = / [-–—]{1,3} /;
+  const hasDash$2 = / [-–—]{1,3} /;
 
   /** search the term's 'post' punctuation  */
   const hasPost = (term, punct) => term.post.indexOf(punct) !== -1;
@@ -4002,15 +4108,15 @@
     /** a hyphen connects two words like-term */
     hasHyphen: term => hasHyphen.test(term.post) || hasHyphen.test(term.pre),
     /** a dash separates words - like that */
-    hasDash: term => hasDash$1.test(term.post) || hasDash$1.test(term.pre),
+    hasDash: term => hasDash$2.test(term.post) || hasDash$2.test(term.pre),
     /** is it multiple words combinded */
     hasContraction: term => Boolean(term.implicit),
     /** is it an acronym */
     isAcronym: term => term.tags.has('Acronym'),
     /** does it have any tags */
     isKnown: term => term.tags.size > 0,
-    /** uppercase first letter, then a lowercase */
-    isTitleCase: term => /^\p{Lu}[a-z'\u00C0-\u00FF]/u.test(term.text),
+    /** uppercase first letter, then a lowercase - also 'Tis */
+    isTitleCase: term => /^['\u2019]?\p{Lu}[a-z'\u00C0-\u00FF]/u.test(term.text),
     /** uppercase all letters */
     isUpperCase: term => /^\p{Lu}+$/u.test(term.text),
   };
@@ -4066,7 +4172,7 @@
     }
     //support #Tag
     if (reg.tag !== undefined) {
-      return term.tags.has(reg.tag) === true
+      return term.tags.has(reg.tag)
     }
     //support @method
     if (reg.method !== undefined) {
@@ -4125,14 +4231,15 @@
       return reg.fastOr.has(str) || reg.fastOr.has(term.text)
     }
     //support slower (one|two)
+    // each choice is a list of tokens - this term can only test the first one
     if (reg.choices !== undefined) {
       // try to support && operator
       if (reg.operator === 'and') {
         // must match them all
-        return reg.choices.every(r => wrapMatch(term, r, index, length))
+        return reg.choices.every(r => wrapMatch(term, r[0], index, length))
       }
       // or must match one
-      return reg.choices.some(r => wrapMatch(term, r, index, length))
+      return reg.choices.some(r => wrapMatch(term, r[0], index, length))
     }
     return false
   };
@@ -4145,18 +4252,49 @@
     return result
   };
 
+  const getGroup$1 = function (state, term_index) {
+    // Most attempts fail without capturing anything.
+    if (!state.groups) {
+      state.groups = {};
+    }
+    if (state.groups[state.inGroup]) {
+      return state.groups[state.inGroup]
+    }
+    state.groups[state.inGroup] = {
+      start: term_index,
+      length: 0,
+    };
+    return state.groups[state.inGroup]
+  };
+
+  // add any terms used since startAt, to the current capture
+  const logGroup = function (state, startAt) {
+    if (state.hasGroup === true && state.t > startAt) {
+      getGroup$1(state, startAt).length += state.t - startAt;
+    }
+  };
+
+  // test the reg against the term at array-index t
+  const matchAt = (state, reg, t) => wrapMatch(state.terms[t], reg, state.start_i + t, state.phrase_length);
+
+  // anchors should not apply to repeated terms
+  const noAnchors = reg => ({ ...reg, start: false, end: false });
+
+  // how many terms a match must have - optional and negative regs don't count
+  const getMinLength = regs => regs.filter(reg => reg.optional !== true && reg.negative !== true).length;
+
   // for greedy checking, we no longer care about the reg.start
   // value, and leaving it can cause failures for anchored greedy
   // matches.  ditto for end-greedy matches: we need an earlier non-
   // ending match to succceed until we get to the actual end.
   const getGreedy = function (state, endReg) {
-    const reg = { ...state.regs[state.r], start: false, end: false };
+    const reg = noAnchors(state.regs[state.r]);
     const start = state.t;
     for (; state.t < state.terms.length; state.t += 1) {
       // the number of terms we've matched, if we stop here
       const count = state.t - start + 1;
       //stop for next-reg match - unless we're still under our min
-      if (endReg && wrapMatch(state.terms[state.t], endReg, state.start_i + state.t, state.phrase_length)) {
+      if (endReg && matchAt(state, endReg, state.t)) {
         if (reg.min === undefined || count >= reg.min) {
           return state.t
         }
@@ -4166,7 +4304,7 @@
         return state.t
       }
       //stop here
-      if (wrapMatch(state.terms[state.t], reg, state.start_i + state.t, state.phrase_length) === false) {
+      if (matchAt(state, reg, state.t) === false) {
         // is it too short?
         if (reg.min !== undefined && count < reg.min) {
           return null
@@ -4189,7 +4327,7 @@
     }
     //otherwise, we're looking for the next one
     for (; t < state.terms.length; t += 1) {
-      if (wrapMatch(state.terms[t], nextReg, state.start_i + t, state.phrase_length) === true) {
+      if (matchAt(state, nextReg, t) === true) {
         // console.log(`greedyTo ${state.terms[t].normal}`)
         return t
       }
@@ -4202,28 +4340,13 @@
     if (reg.end === true && reg.greedy === true) {
       if (state.start_i + state.t < state.phrase_length - 1) {
         const tmpReg = { ...reg, end: false };
-        if (wrapMatch(state.terms[state.t], tmpReg, state.start_i + state.t, state.phrase_length) === true) {
+        if (matchAt(state, tmpReg, state.t) === true) {
           // console.log(`endGreedy ${state.terms[state.t].normal}`)
           return true
         }
       }
     }
     return false
-  };
-
-  const getGroup$1 = function (state, term_index) {
-    // Most attempts fail without capturing anything.
-    if (!state.groups) {
-      state.groups = {};
-    }
-    if (state.groups[state.inGroup]) {
-      return state.groups[state.inGroup]
-    }
-    state.groups[state.inGroup] = {
-      start: term_index,
-      length: 0,
-    };
-    return state.groups[state.inGroup]
   };
 
   //support 'unspecific greedy' .* properly
@@ -4269,16 +4392,16 @@
       if (state.terms[t] === undefined) {
         return 0
       }
-      if (wrapMatch(state.terms[t], cr, state.start_i + t, state.phrase_length) !== true) {
+      if (matchAt(state, cr, t) !== true) {
         return 0
       }
       len += 1;
       // this can be greedy - '(foo+ bar)'
       if (cr.greedy === true) {
         // like getGreedy, anchors should not apply to the repeated terms
-        const gr = { ...cr, start: false, end: false };
+        const gr = noAnchors(cr);
         for (let i = t + 1; i < state.terms.length; i += 1) {
-          if (wrapMatch(state.terms[i], gr, state.start_i + i, state.phrase_length) !== true) {
+          if (matchAt(state, gr, i) !== true) {
             break
           }
           len += 1;
@@ -4304,35 +4427,18 @@
     return 0
   };
 
-  const doOrBlock = function (state) {
-    const block = state.regs[state.r];
-    let skipN = tryChoices(state, 0);
-    if (skipN === 0) {
-      return 0
-    }
-    // greedy or-block - keep matching choices - '(a b|c)+'
-    if (block.greedy === true) {
-      let more = tryChoices(state, skipN);
-      while (more > 0) {
-        skipN += more;
-        more = tryChoices(state, skipN);
-      }
-    }
-    return skipN
-  };
-
-  const doAndBlock = function (state) {
+  const tryAndBlock = function (state, skipN) {
     let longest = 0;
     // all blocks must match, and we return the greediest match
     const reg = state.regs[state.r];
     const allDidMatch = reg.choices.every(block => {
       //  for multi-word blocks, all must match
       const allWords = block.every((cr, w_index) => {
-        const tryTerm = state.t + w_index;
+        const tryTerm = state.t + skipN + w_index;
         if (state.terms[tryTerm] === undefined) {
           return false
         }
-        return wrapMatch(state.terms[tryTerm], cr, state.start_i + tryTerm, state.phrase_length)
+        return matchAt(state, cr, tryTerm)
       });
       if (allWords === true && block.length > longest) {
         longest = block.length;
@@ -4340,21 +4446,123 @@
       return allWords
     });
     if (allDidMatch === true) {
-      // console.log(`doAndBlock ${state.terms[state.t].normal}`)
       return longest
     }
-    return false
+    return 0
   };
 
-  const orBlock = function (state) {
+  // match a block, and keep going if it's greedy - '(a b|c)+', '(a && b){2,3}'
+  const repeatBlock = function (state, tryBlock) {
+    const reg = state.regs[state.r];
+    let skipN = tryBlock(state, 0);
+    if (skipN === 0 || reg.greedy !== true) {
+      return skipN
+    }
+    const next = state.regs[state.r + 1];
+    let count = 1;
+    while (count !== reg.max) {
+      const t = state.t + skipN;
+      const term = state.terms[t];
+      const hasMin = reg.min === undefined || count >= reg.min;
+      // stop for the next token, like 'foo+ bar'
+      if (!term || (next && hasMin && matchAt(state, next, t))) {
+        break
+      }
+      const more = tryBlock(state, skipN);
+      if (more === 0) {
+        break
+      }
+      skipN += more;
+      count += 1;
+    }
+    // 'foo{2,3}' was too short
+    if (reg.min !== undefined && count < reg.min) {
+      return 0
+    }
+    return skipN
+  };
+
+  const doOrBlock$1 = state => repeatBlock(state, tryChoices);
+  const doAndBlock$1 = state => repeatBlock(state, tryAndBlock);
+
+  // 'foo? foo' matches are tricky.
+  // should this optional token leave its term for the next one?
+  const leaveForNext = function (state) {
+    const next = state.regs[state.r + 1];
+    if (!next || !matchAt(state, next, state.t)) {
+      return false
+    }
+    // but does the next reg match the next term??
+    // only skip if it doesn't
+    const nextTerm = state.terms[state.t + 1];
+    return !nextTerm || !matchAt(state, next, state.t + 1)
+  };
+
+  const negGreedy = function (state, reg, nextReg) {
+    let skip = 0;
+    for (let t = state.t; t < state.terms.length; t += 1) {
+      let found = matchAt(state, reg, t);
+      // we don't want a match, here
+      if (found) {
+        break//stop going
+      }
+      // are we doing 'greedy-to'?
+      // - "!foo+ after"  should stop at 'after'
+      if (nextReg) {
+        found = matchAt(state, nextReg, t);
+        if (found) {
+          break
+        }
+      }
+      skip += 1;
+      // is it max-length now?
+      if (reg.max !== undefined && skip === reg.max) {
+        break
+      }
+    }
+    // '!foo* after' can match nothing, and leave this term for the next token
+    if (skip === 0) {
+      return reg.optional === true //dead, otherwise
+    }
+    // did we satisfy min for !foo{min,max}
+    if (reg.min && reg.min > skip) {
+      return false//dead
+    }
+    state.t += skip;
+    // state.r += 1
+    return true
+  };
+
+  // a negative block didn't find its terms - that's good news
+  const negativeBlock = function (state) {
+    const reg = state.regs[state.r];
+    const startAt = state.t;
+    let alive = true;
+    if (reg.greedy === true) {
+      // '!(a|b)+' keeps going - anchors should not apply to the repeated terms
+      alive = negGreedy(state, noAnchors({ ...reg, negative: false }), state.regs[state.r + 1]);
+    } else if (!reg.optional) {
+      // but a '!(a b)?' can pass-through without consuming anything
+      state.t += 1;
+    }
+    logGroup(state, startAt);
+    return alive
+  };
+
+  // shared logic for '(a|b)' or-blocks and '(a && b)' and-blocks
+  const makeBlock = tryBlock => function (state) {
     const { regs } = state;
     const reg = regs[state.r];
-    const skipNum = doOrBlock(state);
+    const skipNum = tryBlock(state);
     // did we find a match?
     if (skipNum) {
-      // handle 'not' logic
+      // handle 'not' logic - but '!(a|b)*' can match nothing
       if (reg.negative === true) {
-        return null // die
+        return reg.optional === true && reg.greedy === true
+      }
+      // '(a|b)? a' - go on to the next token, without using this term
+      if (reg.optional === true && leaveForNext(state)) {
+        return true
       }
       // tuck in as named-group
       if (state.hasGroup === true) {
@@ -4369,111 +4577,47 @@
         }
       }
       state.t += skipNum;
-      // log(`✓ |found-or|`)
       return true
     }
     // we didn't find it - for a negative-block, that's good news
     if (reg.negative === true) {
-      // a '!(a b)?' can pass-through without consuming anything
-      if (!reg.optional) {
-        state.t += 1;
-      }
-      return true
+      return negativeBlock(state)
     }
     if (!reg.optional) {
       return null //die
     }
     return true
   };
+
+  // '(a|b)' - match any choice on the term
+  var doOrBlock = makeBlock(doOrBlock$1);
 
   // '(foo && #Noun)' - require all matches on the term
-  const andBlock = function (state) {
-    const { regs } = state;
-    const reg = regs[state.r];
-
-    const skipNum = doAndBlock(state);
-    if (skipNum) {
-      // handle 'not' logic
-      if (reg.negative === true) {
-        return null // die
-      }
-      if (state.hasGroup === true) {
-        const g = getGroup$1(state, state.t);
-        g.length += skipNum;
-      }
-      // ensure we're at the end
-      if (reg.end === true) {
-        const end = state.phrase_length;
-        if (state.t + state.start_i + skipNum !== end) {
-          return null
-        }
-      }
-      state.t += skipNum;
-      // log(`✓ |found-and|`)
-      return true
-    }
-    // we didn't find it - for a negative-block, that's good news
-    if (reg.negative === true) {
-      // a '!(a && b)?' can pass-through without consuming anything
-      if (!reg.optional) {
-        state.t += 1;
-      }
-      return true
-    }
-    if (!reg.optional) {
-      return null //die
-    }
-    return true
-  };
-
-  const negGreedy = function (state, reg, nextReg) {
-    let skip = 0;
-    for (let t = state.t; t < state.terms.length; t += 1) {
-      let found = wrapMatch(state.terms[t], reg, state.start_i + t, state.phrase_length);
-      // we don't want a match, here
-      if (found) {
-        break//stop going
-      }
-      // are we doing 'greedy-to'?
-      // - "!foo+ after"  should stop at 'after'
-      if (nextReg) {
-        found = wrapMatch(state.terms[t], nextReg, state.start_i + t, state.phrase_length);
-        if (found) {
-          break
-        }
-      }
-      skip += 1;
-      // is it max-length now?
-      if (reg.max !== undefined && skip === reg.max) {
-        break
-      }
-    }
-    if (skip === 0) {
-      return false //dead
-    }
-    // did we satisfy min for !foo{min,max}
-    if (reg.min && reg.min > skip) {
-      return false//dead
-    }
-    state.t += skip;
-    // state.r += 1
-    return true
-  };
+  var doAndBlock = makeBlock(doAndBlock$1);
 
   // '!foo' should match anything that isn't 'foo'
   // if it matches, return false
   const doNegative = function (state) {
     const { regs } = state;
     const reg = regs[state.r];
+    const startAt = state.t;
 
     // match *anything* but this term
     const tmpReg = { ...reg };
     tmpReg.negative = false; // try removing it
 
     // found it? if so, we die here
-    const found = wrapMatch(state.terms[state.t], tmpReg, state.start_i + state.t, state.phrase_length);
+    const found = matchAt(state, tmpReg, state.t);
     if (found) {
-      return false//bye
+      // but '!foo*' can match nothing - '!foo?' stays a lookahead
+      return reg.optional === true && reg.greedy === true
+    }
+    // negative greedy - !foo+  - super hard!
+    if (reg.greedy) {
+      // like getGreedy, anchors should not apply to the repeated terms
+      const alive = negGreedy(state, noAnchors(tmpReg), regs[state.r + 1]);
+      logGroup(state, startAt);
+      return alive
     }
     // should we skip the term too?
     if (reg.optional) {
@@ -4481,43 +4625,24 @@
       // does the next reg match the this term?
       const nextReg = regs[state.r + 1];
       if (nextReg) {
-        const fNext = wrapMatch(state.terms[state.t], nextReg, state.start_i + state.t, state.phrase_length);
+        const fNext = matchAt(state, nextReg, state.t);
         if (fNext) {
-          state.r += 1;
-        } else if (nextReg.optional && regs[state.r + 2]) {
+          return true // leave the term, and any capture, to the next reg
+        }
+        if (nextReg.optional && regs[state.r + 2]) {
           // ugh. ok,
           // support "!foo? extra? need"
           // but don't scan ahead more than that.
-          const fNext2 = wrapMatch(state.terms[state.t], regs[state.r + 2], state.start_i + state.t, state.phrase_length);
+          const fNext2 = matchAt(state, regs[state.r + 2], state.t);
           if (fNext2) {
-            state.r += 2;
+            return true
           }
         }
       }
     }
-    // negative greedy - !foo+  - super hard!
-    if (reg.greedy) {
-      return negGreedy(state, tmpReg, regs[state.r + 1])
-    }
     state.t += 1;
+    logGroup(state, startAt);
     return true
-  };
-
-  // 'foo? foo' matches are tricky.
-  const foundOptional = function (state) {
-    const { regs } = state;
-    const reg = regs[state.r];
-    const term = state.terms[state.t];
-    // does the next reg match it too?
-    const nextRegMatched = wrapMatch(term, regs[state.r + 1], state.start_i + state.t, state.phrase_length);
-    if (reg.negative || nextRegMatched) {
-      // but does the next reg match the next term??
-      // only skip if it doesn't
-      const nextTerm = state.terms[state.t + 1];
-      if (!nextTerm || !wrapMatch(nextTerm, regs[state.r + 1], state.start_i + state.t + 1, state.phrase_length)) {
-        state.r += 1;
-      }
-    }
   };
 
   // keep 'foo+' or 'foo*' going..
@@ -4543,19 +4668,16 @@
     const term = state.terms[state.t];
     const reg = state.regs[state.r];
     // did we match the first part of a contraction?
-    if (term.implicit && state.terms[state.t + 1]) {
-      const nextTerm = state.terms[state.t + 1];
-      // ensure next word is implicit
-      if (!nextTerm.implicit) {
-        return
-      }
-      // we matched "we've" - skip-over [we, have]
-      if (reg.word === term.normal) {
+    if (!term.implicit || !state.terms[state.t + 1]?.implicit) {
+      return
+    }
+    // we matched "we've", or @hasContraction - skip over all of its hidden words, [we, have]
+    if (reg.word === term.normal || reg.method === 'hasContraction') {
+      let next = state.terms[state.t + 1];
+      // a hidden word has no text of its own - the next contraction starts at a word that does
+      while (next && next.implicit && next.text === '') {
         state.t += 1;
-      }
-      // also skip for @hasContraction
-      if (reg.method === 'hasContraction') {
-        state.t += 1;
+        next = state.terms[state.t + 1];
       }
     }
   };
@@ -4584,9 +4706,9 @@
       return true
     }
     // okay, it was a match, but if it's optional too,
-    // we should check the next reg too, to skip it?
-    if (reg.optional && regs[state.r + 1]) {
-      foundOptional(state);
+    // go on to the next token, without using this term
+    if (reg.optional && leaveForNext(state)) {
+      return true
     }
     // Contraction skip:
     // did we match the first part of a contraction?
@@ -4616,9 +4738,52 @@
 
   // i formally apologize for how complicated this is.
 
-  /** 
-   * try a sequence of match tokens ('regs') 
-   * on a sequence of terms, 
+  // choose how to consume this reg: a step function, null to die, or undefined to skip it
+  const pickStep = function (reg, state) {
+    // support 'unspecific greedy' .* properly
+    if (reg.anything === true && reg.greedy === true) {
+      return doAstrix
+    }
+    // slow-OR - multi-word OR (a|b|foo bar)
+    if (reg.choices !== undefined && reg.operator === 'or') {
+      return doOrBlock
+    }
+    // slow-AND - multi-word AND (#Noun && foo) blocks
+    if (reg.choices !== undefined && reg.operator === 'and') {
+      return doAndBlock
+    }
+    // support '.' as any-single
+    if (reg.anything === true) {
+      // '!.' negative anything should insta-fail
+      if (reg.negative) {
+        return null
+      }
+      return simpleMatch
+    }
+    // support 'foo*$' until the end
+    if (isEndGreedy(reg, state) === true) {
+      return simpleMatch
+    }
+    // ok, it doesn't match - but maybe it wasn't *supposed* to?
+    if (reg.negative) {
+      // we want *anything* but this term
+      return doNegative
+    }
+    // ok, finally test the term-reg
+    if (matchAt(state, reg, state.t) === true) {
+      return simpleMatch
+    }
+    //ok who cares, keep going
+    if (reg.optional === true) {
+      return undefined
+    }
+    // finally, we die
+    return null
+  };
+
+  /**
+   * try a sequence of match tokens ('regs')
+   * on a sequence of terms,
    * starting at this certain term.
    */
   const tryHere = function (terms, regs, start_i, phrase_length, offset = 0) {
@@ -4649,11 +4814,7 @@
       // Check if this reg has a named capture group
       state.hasGroup = Boolean(reg.group);
       // Reuse previous capture group if same
-      if (state.hasGroup === true) {
-        state.inGroup = reg.group;
-      } else {
-        state.inGroup = null;
-      }
+      state.inGroup = state.hasGroup ? reg.group : null;
       //have we run-out of terms?
       if (!state.terms[state.t]) {
         //are all remaining regs optional or negative?
@@ -4663,75 +4824,13 @@
         }
         return null // die
       }
-      // support 'unspecific greedy' .* properly
-      if (reg.anything === true && reg.greedy === true) {
-        const alive = doAstrix(state);
-        if (!alive) {
-          return null
-        }
-        continue
+      const step = pickStep(reg, state);
+      if (step === null) {
+        return null
       }
-      // slow-OR - multi-word OR (a|b|foo bar)
-      if (reg.choices !== undefined && reg.operator === 'or') {
-        const alive = orBlock(state);
-        if (!alive) {
-          return null
-        }
-        continue
+      if (step && !step(state)) {
+        return null
       }
-      // slow-AND - multi-word AND (#Noun && foo) blocks
-      if (reg.choices !== undefined && reg.operator === 'and') {
-        const alive = andBlock(state);
-        if (!alive) {
-          return null
-        }
-        continue
-      }
-      // support '.' as any-single
-      if (reg.anything === true) {
-        // '!.' negative anything should insta-fail
-        if (reg.negative && reg.anything) {
-          return null
-        }
-        const alive = simpleMatch(state);
-        if (!alive) {
-          return null
-        }
-        continue
-      }
-      // support 'foo*$' until the end
-      if (isEndGreedy(reg, state) === true) {
-        const alive = simpleMatch(state);
-        if (!alive) {
-          return null
-        }
-        continue
-      }
-      // ok, it doesn't match - but maybe it wasn't *supposed* to?
-      if (reg.negative) {
-        // we want *anything* but this term
-        const alive = doNegative(state);
-        if (!alive) {
-          return null
-        }
-        continue
-      }
-      // ok, finally test the term-reg
-      const hasMatch = wrapMatch(state.terms[state.t], reg, state.start_i + state.t, state.phrase_length);
-      if (hasMatch === true) {
-        const alive = simpleMatch(state);
-        if (!alive) {
-          return null
-        }
-        continue
-      }
-      //ok who cares, keep going
-      if (reg.optional === true) {
-        continue
-      }
-
-      // finally, we die
-      return null
     }
     //return our results, as pointers
     const pntr = [null, start_i, state.t + origin];
@@ -4754,9 +4853,6 @@
   const getGroup = function (res, group) {
     const ptrs = [];
     const byGroup = {};
-    if (res.length === 0) {
-      return { ptrs, byGroup }
-    }
     if (typeof group === 'number') {
       group = String(group);
     }
@@ -4769,28 +4865,22 @@
     } else {
       res.forEach(r => {
         ptrs.push(r.pointer);
-        Object.keys(r.groups).forEach(k => {
+        Object.entries(r.groups).forEach(([k, ptr]) => {
           byGroup[k] ||= [];
-          byGroup[k].push(r.groups[k]);
+          byGroup[k].push(ptr);
         });
       });
     }
     return { ptrs, byGroup }
   };
 
+  // drop any results that contain this match
   const notIf = function (results, not, docs) {
-    results = results.filter(res => {
+    return results.filter(res => {
       const [n, start, end] = res.pointer;
       const terms = docs[n].slice(start, end);
-      for (let i = 0; i < terms.length; i += 1) {
-        const found = tryHere(terms, not, i, terms.length, i);
-        if (found !== null) {
-          return false
-        }
-      }
-      return true
-    });
-    return results
+      return !terms.some((_t, i) => tryHere(terms, not, i, terms.length, i) !== null)
+    })
   };
 
   // Compiled sweeps cache this check; editable public patterns are rechecked.
@@ -4858,13 +4948,7 @@
     // by callers, so calculate their minimum without caching on the token array.
     let minLength = todo.minLength;
     if (minLength === undefined) {
-      minLength = 0;
-      for (let i = 0; i < regs.length; i += 1) {
-        const reg = regs[i];
-        if (reg.optional !== true && reg.negative !== true) {
-          minLength += 1;
-        }
-      }
+      minLength = getMinLength(regs);
     }
     docs: for (let n = 0; n < docs.length; n += 1) {
       const terms = docs[n];
@@ -4959,14 +5043,8 @@
   const isClass = /^\../;
   const isId = /^#./;
 
-  const escapeXml = str => {
-    str = str.replaceAll('&', '&amp;');
-    str = str.replaceAll('<', '&lt;');
-    str = str.replaceAll('>', '&gt;');
-    str = str.replaceAll('"', '&quot;');
-    str = str.replaceAll("'", '&apos;');
-    return str
-  };
+  const escapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+  const escapeXml = str => str.replace(/[&<>"']/g, c => escapes[c]);
 
   // interpret .class, #id, tagName
   const toTag = function (k) {
@@ -5015,20 +5093,17 @@
     const { starts, ends } = getIndex(this, obj);
     // create the text output
     let out = '';
-    this.docs.forEach(terms => {
-      for (let i = 0; i < terms.length; i += 1) {
-        const t = terms[i];
-        // do a span tag
-        if (Object.hasOwn(starts, t.id)) {
-          out += starts[t.id].join('');
-        }
-        out += t.pre || '';
-        out += t.text || '';
-        if (Object.hasOwn(ends, t.id)) {
-          out += ends[t.id].join('');
-        }
-        out += t.post || '';
+    eachTerm(this.docs, t => {
+      // do a span tag
+      if (Object.hasOwn(starts, t.id)) {
+        out += starts[t.id].join('');
       }
+      out += t.pre || '';
+      out += t.text || '';
+      if (Object.hasOwn(ends, t.id)) {
+        out += ends[t.id].join('');
+      }
+      out += t.post || '';
     });
     return out
   };
@@ -5048,9 +5123,12 @@
   const isHyphen = /^[-–—]$/;
   const hasSpace = / /;
 
+  // the original text of these terms, with any outer whitespace removed
+  const rawText = terms => terms.reduce((str, t) => str + t.pre + t.text + t.post, '').trim();
+
   const textFromTerms = function (terms, opts, keepSpace = true) {
     let txt = '';
-    terms.forEach(t => {
+    terms.forEach((t, i) => {
       let pre = t.pre || '';
       let post = t.post || '';
       if (opts.punctuation === 'some') {
@@ -5092,8 +5170,8 @@
       if (opts.form === 'root' && t.implicit) {
         word = t.root || t.implicit || t.normal;
       }
-      // add an implicit space, for contractions
-      if ((opts.form === 'machine' || opts.form === 'implicit' || opts.form === 'root') && t.implicit) {
+      // add an implicit space, for contractions - but not after the last word
+      if ((opts.form === 'machine' || opts.form === 'implicit' || opts.form === 'root') && t.implicit && i < terms.length - 1) {
         if (!post || !hasSpace.test(post)) {
           post += ' ';
         }
@@ -5146,39 +5224,38 @@
     return text
   };
 
-  const fmts$1 = {
+  const some = {
+    whitespace: 'some',
+    punctuation: 'some',
+    unicode: 'some',
+  };
+  const fmts = {
     text: {
       form: 'text',
     },
     normal: {
-      whitespace: 'some',
-      punctuation: 'some',
+      ...some,
       case: 'some',
-      unicode: 'some',
       form: 'normal',
     },
     machine: {
+      ...some,
       keepSpace: false,
-      whitespace: 'some',
-      punctuation: 'some',
       case: 'none',
-      unicode: 'some',
       form: 'machine',
     },
     root: {
+      ...some,
       keepSpace: false,
-      whitespace: 'some',
-      punctuation: 'some',
       case: 'some',
-      unicode: 'some',
       form: 'root',
     },
     implicit: {
       form: 'implicit',
     }
   };
-  fmts$1.clean = fmts$1.normal;
-  fmts$1.reduced = fmts$1.root;
+  fmts.clean = fmts.normal;
+  fmts.reduced = fmts.root;
 
   /* eslint-disable no-bitwise, no-multi-assign */
 
@@ -5241,32 +5318,34 @@
   };
   // console.log(md5('food-safety'))
 
-  const defaults$1 = {
+  const defaults$3 = {
     text: true,
     terms: true,
   };
 
   const opts = { case: 'none', unicode: 'some', form: 'machine', punctuation: 'some' };
 
-  const merge = function (a, b) {
-    return { ...a, ...b }
-  };
+  // text in this format, keeping punctuation
+  const punct = (terms, fmt) => textFromTerms(terms, { ...fmt, keepPunct: true }, false);
 
   const fns$1 = {
-    text: terms => textFromTerms(terms, { keepPunct: true }, false),
-    normal: terms => textFromTerms(terms, merge(fmts$1.normal, { keepPunct: true }), false),
-    implicit: terms => textFromTerms(terms, merge(fmts$1.implicit, { keepPunct: true }), false),
+    text: terms => punct(terms),
+    normal: terms => punct(terms, fmts.normal),
+    implicit: terms => punct(terms, fmts.implicit),
 
     machine: terms => textFromTerms(terms, opts, false),
-    root: terms => textFromTerms(terms, merge(opts, { form: 'root' }), false),
+    root: terms => textFromTerms(terms, { ...opts, form: 'root' }, false),
 
-    hash: terms => md5(textFromTerms(terms, { keepPunct: true }, false)),
+    hash: terms => md5(punct(terms)),
 
     offset: terms => {
       const len = fns$1.text(terms).length;
+      // the text keeps leading punctuation but trims whitespace, so start where the text starts
+      const raw = terms[0].pre + terms[0].text;
+      const lead = terms[0].pre.length - (raw.length - raw.trimStart().length);
       return {
         index: terms[0].offset.index,
-        start: terms[0].offset.start,
+        start: terms[0].offset.start - lead,
         length: len,
       }
     },
@@ -5287,7 +5366,7 @@
     if (typeof option === 'string') {
       option = {};
     }
-    option = { ...defaults$1, ...option };
+    option = { ...defaults$3, ...option };
     // run any necessary upfront steps
     if (option.offset) {
       view.compute('offset');
@@ -5315,19 +5394,17 @@
   };
   methods$a.data = methods$a.json;
 
-  const isClientSide = () => typeof window !== 'undefined' && window.document;
-
-  // Output the requested format, or the platform's default console view.
+  // Output the requested format, or the default tags view
   const debug$1 = function (fmt) {
     const debugMethods = this.methods.one.debug || {};
     if (!fmt || !Object.hasOwn(debugMethods, fmt)) {
-      fmt = isClientSide() ? 'clientSide' : 'tags';
+      fmt = 'tags';
     }
     debugMethods[fmt](this);
     return this
   };
 
-  const toText$2 = function (term) {
+  const toText$1 = function (term) {
     const pre = term.pre || '';
     const post = term.post || '';
     return pre + term.text + post
@@ -5344,7 +5421,7 @@
     return starts
   };
 
-  const wrap = function (doc, obj) {
+  const wrap$1 = function (doc, obj) {
     // index ids to highlight
     const starts = findStarts(doc, obj);
     let text = '';
@@ -5360,7 +5437,7 @@
           i = end - 1;
           text += terms[i].post || '';
         } else {
-          text += toText$2(t);
+          text += toText$1(t);
         }
       }
     });
@@ -5416,17 +5493,13 @@
     const tagSet = world.model.one.tagSet;
     const aliases = makeAliases(tagSet, world.model.one.tagAliases);
     return doc.docs.map(terms => {
-      const text = terms.reduce((str, t) => str + t.pre + t.text + t.post, '').trim();
+      const text = rawText(terms);
       const tags = terms.map(t => {
         const tag = slotForTerm(t, tagSet);
         return aliases[tag] || tag
       }).join(',');
       return `${text} {${tags}}`
     }).join('\n')
-  };
-
-  const isObject$2 = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
   };
 
   // sort by frequency
@@ -5439,77 +5512,60 @@
     return res.sort((a, b) => b.count - a.count)
   };
 
-  /** some named output formats */
-  const out$1 = function (method) {
-    // support custom outputs
-    if (isObject$2(method)) {
-      return wrap(this, method)
-    }
-    // text out formats
-    if (method === 'text') {
-      return this.text()
-    }
-    if (method === 'normal') {
-      return this.text('normal')
-    }
-    if (method === 'root') {
-      return this.text('root')
-    }
-    if (method === 'machine' || method === 'reduced') {
-      return this.text('machine')
-    }
-    if (method === 'hash' || method === 'md5') {
-      return md5(this.text())
-    }
+  // named output formats
+  const outputs = {
+    // text formats
+    text: view => view.text(),
+    normal: view => view.text('normal'),
+    root: view => view.text('root'),
+    machine: view => view.text('machine'),
+    hash: view => md5(view.text()),
     // tagged-sentence format for LLMs (see docs/spec-format.md)
-    if (method === 'spec') {
-      return toSpec(this, this.world)
-    }
+    spec: view => toSpec(view, view.world),
     // json data formats
-    if (method === 'json') {
-      return this.json()
-    }
-    if (method === 'offset' || method === 'offsets') {
-      this.compute('offset');
-      return this.json({ offset: true })
-    }
-    if (method === 'array') {
-      const arr = this.docs.map(terms => {
-        return terms
-          .reduce((str, t) => {
-            return str + t.pre + t.text + t.post
-          }, '')
-          .trim()
-      });
-      return arr.filter(str => str)
-    }
+    json: view => view.json(),
+    offset: view => {
+      view.compute('offset');
+      return view.json({ offset: true })
+    },
+    array: view => view.docs.map(rawText).filter(str => str),
     // return terms sorted by frequency
-    if (method === 'freq' || method === 'frequency' || method === 'topk') {
-      return topk(this.json({ normal: true }).map(o => o.normal))
-    }
-
+    freq: view => topk(view.json({ normal: true }).map(o => o.normal)),
     // some handy ad-hoc outputs
-    if (method === 'terms') {
-      return this.docs.flatMap(terms => terms.map(t => t.text).filter(Boolean))
-    }
-    if (method === 'tags') {
-      return this.docs.map(terms => {
+    terms: view => view.docs.flatMap(terms => terms.map(t => t.text).filter(Boolean)),
+    tags: view => {
+      return view.docs.map(terms => {
         return terms.reduce((h, t) => {
           h[t.implicit || t.normal] = Array.from(t.tags);
           return h
         }, {})
       })
-    }
-    if (method === 'best-tag') {
-      this.compute('tagRank');
-      return this.docs
+    },
+    'best-tag': view => {
+      view.compute('tagRank');
+      return view.docs
         .map(ts => {
           return ts.map(t => (t.tagRank?.[0] ? `#${t.tagRank[0]}` : '')).join(' ')
         })
         .join('\n')
+    },
+    debug: view => view.debug(), //allow
+  };
+  // aliases
+  outputs.reduced = outputs.machine;
+  outputs.md5 = outputs.hash;
+  outputs.offsets = outputs.offset;
+  outputs.frequency = outputs.freq;
+  outputs.topk = outputs.freq;
+
+  /** some named output formats */
+  const out = function (method) {
+    // support custom outputs
+    if (isObject$1(method)) {
+      return wrap$1(this, method)
     }
-    if (method === 'debug') {
-      return this.debug() //allow
+    if (Object.hasOwn(outputs, method)) {
+      return outputs[method](this)
     }
     return this.text()
   };
@@ -5518,16 +5574,13 @@
     /** */
     debug: debug$1,
     /** */
-    out: out$1,
+    out,
     /** */
     wrap: function (obj) {
-      return wrap(this, obj)
+      return wrap$1(this, obj)
     },
   };
 
-  const isObject$1 = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
-  };
   // a dash between two words, like '2025-05-11 - they'
   const spacedDash = /^\s+[-—]\s+$/;
 
@@ -5535,8 +5588,8 @@
     /** */
     text: function (fmt) {
       let opts = {};
-      if (fmt && typeof fmt === 'string' && Object.hasOwn(fmts$1, fmt)) {
-        opts = { ...fmts$1[fmt] };
+      if (fmt && typeof fmt === 'string' && Object.hasOwn(fmts, fmt)) {
+        opts = { ...fmts[fmt] };
       } else if (fmt && isObject$1(fmt)) {
         opts = { ...fmt }; //todo: fixme
       }
@@ -5572,25 +5625,6 @@
   };
 
   /* eslint-disable no-console */
-  const logClientSide = function (view) {
-    console.log('%c -=-=- ', 'background-color:#6699cc;');
-    view.forEach(m => {
-      console.groupCollapsed(m.text());
-      const terms = m.docs[0];
-      const out = terms.map(t => {
-        let text = t.text || '-';
-        if (t.implicit) {
-          text = '[' + t.implicit + ']';
-        }
-        const tags = '[' + Array.from(t.tags).join(', ') + ']';
-        return { text, tags }
-      });
-      console.table(out, ['text', 'tags']);
-      console.groupEnd();
-    });
-  };
-
-  /* eslint-disable no-console */
 
   const tagString = function (tags, model) {
     if (model.one.tagSet) {
@@ -5598,14 +5632,33 @@
         if (!Object.hasOwn(model.one.tagSet, tag)) {
           return tag
         }
-        const c = model.one.tagSet[tag].color || 'blue';
-        return cli$1[c](tag)
+        // an unknown color should not break the output
+        const paint = cli[model.one.tagSet[tag].color] || blue;
+        return paint(tag)
       });
     }
     return tags.join(', ')
   };
 
+  // browser consoles get a collapsible table per sentence
+  const showClient = function (view) {
+    console.log('%c -=-=- ', 'background-color:#6699cc;');
+    view.forEach(m => {
+      console.groupCollapsed(m.text());
+      const out = m.docs[0].map(t => {
+        const text = t.implicit ? '[' + t.implicit + ']' : t.text || '-';
+        return { text, tags: '[' + Array.from(t.tags).join(', ') + ']' }
+      });
+      console.table(out, ['text', 'tags']);
+      console.groupEnd();
+    });
+  };
+
   const showTags = function (view) {
+    if (typeof window !== 'undefined' && window.document) {
+      showClient(view);
+      return
+    }
     const { docs, model } = view;
     if (docs.length === 0) {
       console.log(blue('\n     ──────'));
@@ -5623,6 +5676,9 @@
         }
         text = yellow(text);
         let word = "'" + text + "'";
+        if (t.frozen === true) {
+          word += ' ❄️';
+        }
         if (t.reference) {
           const str = view.update([t.reference]).text('normal');
           word += ` - ${dim(i$1('[' + str + ']'))}`;
@@ -5656,44 +5712,148 @@
 
   /* eslint-disable no-console */
 
-  const spliceIn = (txt, offset, index) => {
-    const start = offset.start + index * 9; // Each highlight adds nine ANSI characters.
-    const end = start + offset.length;
-    return txt.substring(0, start) + blue(txt.substring(start, end)) + txt.substring(end)
+  // each match on its own line: green, inside its grey sentence, aligned at the middle column
+  const width = 55;
+  const half = 27;
+  const dots = '…';
+
+  // drop words from the outer edge until the side fits, leaving room for an ellipsis
+  const fit = (arr, max, fromStart) => {
+    let cut = false;
+    const size = () => (fromStart ? arr.join('').trimStart() : arr.join('').trimEnd()).length + (cut ? 2 : 0);
+    while (arr.length > 0 && size() > max) {
+      if (fromStart) {
+        arr.shift();
+      } else {
+        arr.pop();
+      }
+      cut = true;
+    }
+    return cut
   };
 
-  const showHighlight = function (doc) {
-    if (!doc.found) {
-      return
+  // the padded context before the match, the match, and the context after it
+  const parts$1 = (terms, start, end) => {
+    const arrs = [[], [], []]; // before, match, after
+    terms.forEach((t, i) => {
+      const str = (t.pre + t.text + t.post).replace(/\s+/g, ' ');
+      const arr = arrs[(i >= start ? 1 : 0) + (i >= end ? 1 : 0)];
+      // blank terms fold into the word before them
+      if (str.trim() === '' && arr.length > 0) {
+        arr[arr.length - 1] = (arr.at(-1) + str).replace(/\s+/g, ' ');
+      } else {
+        arr.push(str);
+      }
+    });
+    const [before, match, after] = arrs;
+    const left = (fit(before, half, true) ? dots + ' ' : '') + before.join('').trimStart();
+    let mid = match.join('');
+    const cutR = fit(after, width - half - mid.length, false);
+    const right = after.join('').trimEnd() + (cutR ? ' ' + dots : '');
+    if (right === '') {
+      mid = mid.trimEnd();
     }
-    const bySentence = {};
-    doc.fullPointer.forEach(ptr => {
-      bySentence[ptr[0]] ||= [];
-      bySentence[ptr[0]].push(ptr);
+    return [' '.repeat(Math.max(0, half - left.length)) + left, mid, right]
+  };
+
+  const showHighlight = function (view) {
+    const client = typeof window !== 'undefined' && window.document;
+    view.fullPointer.forEach(([n, s, e]) => {
+      const [left, mid, right] = parts$1(view.document[n], s, e);
+      if (client) {
+        console.log('%c' + left + '%c' + mid + '%c' + right, 'color:grey', 'color:green', 'color:grey');
+      } else {
+        console.log(grey(left) + green(mid) + (right ? grey(right) : ''));
+      }
     });
-    Object.keys(bySentence).forEach(k => {
-      const full = doc.update([[Number(k)]]);
-      let txt = full.text();
-      const matches = doc.update(bySentence[k]);
-      const json = matches.json({ offset: true });
-      json.forEach((obj, i) => {
-        txt = spliceIn(txt, obj.offset, i);
-      });
-      console.log(txt);
-    });
-    console.log('\n');
   };
 
   const debug = {
     tags: showTags,
-    clientSide: logClientSide,
     chunks: showChunks,
     highlight: showHighlight,
   };
 
+  const lastBrace = /\{(?=[^{]*$)/; // split on the last { only
+  const comment = /\}[ \t]*#(.*)$/s; // an optional '# comment' after the last {tags} block
+
+
+  // parse the spec output
+  const parseLine = function (line = '') {
+    let [text, tags] = line.split(lastBrace); // eslint-disable-line prefer-const
+    if (tags === undefined) {
+      const note = text.match(/\s#(.*)$/s)?.[1] || '';
+      // no {tags} block on this line
+      return { text: text.replace(/\s#.*$/s, '').trim(), tags: null, comment: note.trim() }
+    }
+    const note = (tags.match(comment)?.[1] || '').trim();
+    tags = tags.replace(comment, '}'); // drop the comment - only ever one, always last
+    tags = tags.split(',').map(tag => tag.trim());
+    const lastTag = tags[tags.length - 1];
+    tags[tags.length - 1] = lastTag.replace(/\}$/, '');
+    tags = tags.map(tag => tag.split('|').map(t => t.trim()));
+    if (tags.length === 1 && tags[0].length === 1 && tags[0][0] === '') {
+      tags = []; // empty '{}'; retain empty slots in nonempty lists
+    }
+    return { text: text.trim(), tags, comment: note }
+  };
+
+  // parse a whole spec into [{ line, text, tags, comment }], skipping blank and comment lines
+  const parseSpec = function (spec = '') {
+    const list = [];
+    spec.split('\n').forEach((str, i) => {
+      if (str.trim() && !/^\s*#/.test(str)) {
+        list.push({ line: i + 1, ...parseLine(str) });
+      }
+    });
+    return list
+  };
+
+  // make a match syntax looping through the arrays of tags
+  const toMatchString = function (tags, aliases) {
+    // Slots accept tags and '.', never match-syntax quantifiers or groups.
+    if (tags.some(slot => slot.some(tag => tag !== '.' && !/^!?#?[a-z][a-z0-9]*$/i.test(tag)))) {
+      return null
+    }
+    return tags.map(arr => {
+      arr = arr.map(str => {
+        if (str === '.') {
+          return '.'
+        }
+        const negative = str.startsWith('!');
+        const tag = str.replace(/^!?#?/, '');
+        const prefix = negative ? '!#' : '#';
+        return prefix + (aliases[tag] || tag)
+      });
+      if (arr.length > 1) {
+        return `(${arr.join(' && ')})`
+      }
+      return arr[0]
+    }).join(' ')
+  };
+
+  // Apply only positive constraints; negatives remain assertions.
+  const applyTags = (doc, slots, aliases) => {
+    const terms = doc.terms();
+    // Tokenization can supply structural tags; literal slots replace them.
+    doc.docs.flat().forEach(term => term.tags.clear());
+    slots?.forEach((slot, i) => {
+      const tags = slot.filter(tag => tag !== '.' && !tag.startsWith('!')).map(tag => {
+        tag = tag.replace(/^#/, '');
+        return aliases[tag] || tag
+      });
+      terms.eq(i).tag(tags, 'fromSpec');
+    });
+  };
+
   // Diagnostics describe the original parse, before the returned View is mutated.
-  const specFailures = (doc, slots, patterns, aliases) => {
+  const specFailures = (doc, slots, aliases) => {
     const terms = doc.docs.flat();
+    const patterns = slots.map(slot => toMatchString([slot], aliases));
+    const pattern = toMatchString(slots, aliases);
+    if (terms.length === slots.length && pattern !== null && doc.has(pattern)) {
+      return [] // valid
+    }
     const failures = [];
     if (terms.length !== slots.length) {
       failures.push({
@@ -5779,62 +5939,13 @@
     return `${text} ${block}`
   };
 
-  const lastBrace = /\{(?=[^{]*$)/; // split on the last { only
-  const comment = /\}[ \t]*#.*$/; // an optional '# comment' after the last {tags} block
-
-
-  // parse the spec output
-  const parseLine = function (line = '') {
-    let [text, tags] = line.split(lastBrace); // eslint-disable-line prefer-const
-    if (tags === undefined) {
-      return { text: text.replace(/\s#.*$/, '').trimEnd(), tags: null } // no {tags} block on this line
+  // one ✓ or ✗ line per spec line, for verbose mode
+  const logLine = (text, tags, detail) => {
+    const block = tags === null ? '' : ` {${tags.map(slot => slot.join('|')).join(',')}}`;
+    if (detail) {
+      return `${red('✗')} ${text}${dim(block)} - ${red(detail)}`
     }
-    tags = tags.replace(comment, '}'); // drop the comment - only ever one, always last
-    tags = tags.split(',').map(tag => tag.trim());
-    const lastTag = tags[tags.length - 1];
-    tags[tags.length - 1] = lastTag.replace(/\}$/, '');
-    tags = tags.map(tag => tag.split('|').map(t => t.trim()));
-    if (tags.length === 1 && tags[0].length === 1 && tags[0][0] === '') {
-      tags = []; // empty '{}'; retain empty slots in nonempty lists
-    }
-    return { text, tags }
-  };
-
-  // make a match syntax looping through the arrays of tags
-  const toMatchString = function (tags, aliases) {
-    // Slots accept tags and '.', never match-syntax quantifiers or groups.
-    if (tags.some(slot => slot.some(tag => tag !== '.' && !/^!?#?[a-z][a-z0-9]*$/i.test(tag)))) {
-      return null
-    }
-    return tags.map(arr => {
-      arr = arr.map(str => {
-        if (str === '.') {
-          return '.'
-        }
-        const negative = str.startsWith('!');
-        const tag = str.replace(/^!?#?/, '');
-        const prefix = negative ? '!#' : '#';
-        return prefix + (aliases[tag] || tag)
-      });
-      if (arr.length > 1) {
-        return `(${arr.join(' && ')})`
-      }
-      return arr[0]
-    }).join(' ')
-  };
-
-  // Apply only positive constraints; negatives remain assertions.
-  const applyTags = (doc, slots, aliases) => {
-    const terms = doc.terms();
-    // Tokenization can supply structural tags; literal slots replace them.
-    doc.docs.flat().forEach(term => term.tags.clear());
-    slots?.forEach((slot, i) => {
-      const tags = slot.filter(tag => tag !== '.' && !tag.startsWith('!')).map(tag => {
-        tag = tag.replace(/^#/, '');
-        return aliases[tag] || tag
-      });
-      terms.eq(i).tag(tags, 'fromSpec');
-    });
+    return `${green('✓')} ${green(dim(text))}${dim(block)}`
   };
 
   const fromSpec = function (spec, { tags: tagMode = 'ignore', failures: failureMode = 'ignore', verbose = false } = {}) {
@@ -5844,29 +5955,24 @@
     const aliases = this.world().model.one.tagAliases;
     const result = this('');
     result.failures = [];
-    spec.split('\n').forEach((line, index) => {
-      if (!line.trim() || /^\s*#/.test(line)) {
-        return
-      }
-      const { text, tags } = parseLine(line);
+    parseSpec(spec).forEach(({ line, text, tags }) => {
       const doc = tagMode === 'use' ? this.tokenize(text) : this(text);
       let failures = [];
       if (tags !== null && (tagMode === 'use' || failureMode !== 'ignore')) {
         const count = doc.docs.reduce((sum, terms) => sum + terms.length, 0);
-        const patterns = tags.map(slot => toMatchString([slot], aliases));
         const pattern = toMatchString(tags, aliases);
         // Assigning slots is unsafe when the shape or syntax is invalid.
         const canApply = count === tags.length && pattern !== null;
         if (tagMode === 'use' && !canApply && failureMode !== 'log') {
-          const invalid = specFailures(doc, tags, patterns, aliases);
-          throw new Error(`${text.trim()} - ${invalid.map(failure => failure.message).join('; ')}`)
+          const invalid = specFailures(doc, tags, aliases);
+          throw new Error(`${text} - ${invalid.map(failure => failure.message).join('; ')}`)
         }
         if (tagMode === 'use') {
           applyTags(doc, canApply ? tags : null, aliases);
         }
-        if (failureMode !== 'ignore' && (count !== tags.length || pattern === null || !doc.has(pattern))) {
-          failures = specFailures(doc, tags, patterns, aliases)
-            .map(failure => ({ line: index + 1, text: text.trim(), ...failure }));
+        if (failureMode !== 'ignore') {
+          failures = specFailures(doc, tags, aliases)
+            .map(failure => ({ line, text, ...failure }));
           result.failures.push(...failures);
         }
       } else if (tagMode === 'use') {
@@ -5875,16 +5981,11 @@
       const detail = failures.map(failure => failure.message).join('; ');
       if (failureMode === 'log' && failures.length > 0) {
         console.error(logSpec(doc, tags, failures, aliases)); //eslint-disable-line no-console
-      } else if (verbose) {
-        const block = tags === null ? '' : ` {${tags.map(slot => slot.join('|')).join(',')}}`;
-        if (failures.length > 0) {
-          console.log(`${red('✗')} ${text}${dim(block)} - ${red(detail)}`); //eslint-disable-line no-console
-        } else {
-          console.log(`${green('✓')} ${green(dim(text))}${dim(block)}`); //eslint-disable-line no-console
-        }
+      } else if (verbose || debug$2.spec) {
+        console.log(logLine(text, tags, detail)); //eslint-disable-line no-console
       }
       if (failures.length > 0 && failureMode === 'throw') {
-        throw new Error(`${text.trim()} - ${detail}`)
+        throw new Error(`${text} - ${detail}`)
       }
       if (failureMode === 'retain' && tags !== null && failures.length === 0) {
         return
@@ -5921,81 +6022,10 @@
       one: {
         hash: md5,
         debug,
+        parseSpec,
       },
     },
   };
-
-  // do the pointers intersect?
-  const doesOverlap = function (a, b) {
-    if (a[0] !== b[0]) {
-      return false
-    }
-    const [, startA, endA] = a;
-    const [, startB, endB] = b;
-    // [a,a,a,-,-,-,]
-    // [-,-,b,b,b,-,]
-    if (startA <= startB && endA > startB) {
-      return true
-    }
-    // [-,-,-,a,a,-,]
-    // [-,-,b,b,b,-,]
-    if (startB <= startA && endB > startA) {
-      return true
-    }
-    return false
-  };
-
-  // get widest min/max
-  const getExtent = function (ptrs) {
-    let min = ptrs[0][1];
-    let max = ptrs[0][2];
-    ptrs.forEach(ptr => {
-      if (ptr[1] < min) {
-        min = ptr[1];
-      }
-      if (ptr[2] > max) {
-        max = ptr[2];
-      }
-    });
-    return [ptrs[0][0], min, max]
-  };
-
-  // collect pointers by sentence number
-  const indexN = function (ptrs) {
-    const byN = {};
-    ptrs.forEach(ref => {
-      byN[ref[0]] ||= [];
-      byN[ref[0]].push(ref);
-    });
-    return byN
-  };
-
-  // remove exact duplicates
-  const uniquePtrs = function (arr) {
-    const obj = {};
-    for (let i = 0; i < arr.length; i += 1) {
-      obj[arr[i].join(',')] = arr[i];
-    }
-    return Object.values(obj)
-  };
-
-  // a before b
-  // console.log(doesOverlap([0, 0, 4], [0, 2, 5]))
-  // // b before a
-  // console.log(doesOverlap([0, 3, 4], [0, 1, 5]))
-  // // disjoint
-  // console.log(doesOverlap([0, 0, 3], [0, 4, 5]))
-  // neighbours
-  // console.log(doesOverlap([0, 1, 3], [0, 3, 5]))
-  // console.log(doesOverlap([0, 3, 5], [0, 1, 3]))
-
-  // console.log(
-  //   getExtent([
-  //     [0, 3, 4],
-  //     [0, 4, 5],
-  //     [0, 1, 2],
-  //   ])
-  // )
 
   // split a pointer, by match pointer
   const pivotBy = function (full, m) {
@@ -6056,18 +6086,13 @@
   // sweep-around looking for our start term uuid
   const blindSweep = function (id, doc, n) {
     for (let i = 0; i < max$1; i += 1) {
-      // look up a sentence
-      if (doc[n - i]) {
-        const index = doc[n - i].findIndex(term => term.id === id);
-        if (index !== -1) {
-          return [n - i, index]
-        }
-      }
-      // look down a sentence
-      if (doc[n + i]) {
-        const index = doc[n + i].findIndex(term => term.id === id);
-        if (index !== -1) {
-          return [n + i, index]
+      // look up a sentence, then down one
+      for (const k of [n - i, n + i]) {
+        if (doc[k]) {
+          const index = doc[k].findIndex(term => term.id === id);
+          if (index !== -1) {
+            return [k, index]
+          }
         }
       }
     }
@@ -6084,13 +6109,13 @@
       ptr[2] = document[n].length;
       ptr[4] = terms.length > 0 ? terms[terms.length - 1].id : null;
     } else {
-      ptr[2] = newEnd; // repair ending pointer
+      ptr[2] = newEnd + 1; // repair ending pointer, which is exclusive
     }
-    return document[n].slice(start, ptr[2] + 1)
+    return document[n].slice(start, ptr[2])
   };
 
   /** return a subset of the document, from a pointer */
-  const getDoc$1 = function (ptrs, document) {
+  const getDoc = function (ptrs, document) {
     let doc = [];
     ptrs.forEach((ptr, i) => {
       if (!ptr) {
@@ -6113,7 +6138,14 @@
           terms = document[wild[0]].slice(wild[1], wild[1] + len);
           // actually change the pointer
           const startId = terms[0] ? terms[0].id : null;
-          ptrs[i] = [wild[0], wild[1], wild[1] + len, startId];
+          // the ending may have moved too, if its term still exists
+          endId = document[wild[0]].some(term => term.id === endId) ? endId : undefined;
+          ptr = [wild[0], wild[1], wild[1] + len, startId, endId];
+          ptrs[i] = ptr;
+        } else {
+          // our start-term was deleted (replaced?) - trust the index, and adopt the term now there
+          terms = terms.slice(start, end);
+          ptr[3] = terms[0] ? terms[0].id : null;
         }
       } else {
         terms = terms.slice(start, end);
@@ -6136,20 +6168,12 @@
   };
 
   // flat list of terms from nested document
-  const termList = function (docs) {
-    const arr = [];
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        arr.push(docs[i][t]);
-      }
-    }
-    return arr
-  };
+  const termList = docs => docs.flat();
 
   var methods$7 = {
     one: {
       termList,
-      getDoc: getDoc$1,
+      getDoc,
       pointer: {
         indexN,
         splitAll,
@@ -6247,17 +6271,6 @@
 
   // console.log(getIntersection([[0, 1, 3]], [[0, 2, 4]]))
 
-  const getDoc = (m, view) => {
-    if (typeof m === 'string' || Array.isArray(m)) {
-      return view.match(m)
-    }
-    if (!m) {
-      return view.none()
-    }
-    // support pre-parsed reg object
-    return m
-  };
-
   // 'harden' our json pointers, again
   const addIds = function (ptrs, docs) {
     return ptrs.map(ptr => {
@@ -6269,40 +6282,31 @@
     })
   };
 
+  // a new view from the pointers
+  const toView = (view, ptrs) => view.toView(addIds(ptrs, view.document));
+
+  // combine our pointers with another view's
+  const setOp = fn => function (m) {
+    m = getDoc$1(m, this);
+    return toView(this, fn(this.fullPointer, m.fullPointer))
+  };
+
   const methods$6 = {};
 
   // all parts, minus duplicates
-  methods$6.union = function (m) {
-    m = getDoc(m, this);
-    let ptrs = getUnion(this.fullPointer, m.fullPointer);
-    ptrs = addIds(ptrs, this.document);
-    return this.toView(ptrs)
-  };
+  methods$6.union = setOp(getUnion);
   methods$6.and = methods$6.union;
 
   // only parts they both have
-  methods$6.intersection = function (m) {
-    m = getDoc(m, this);
-    let ptrs = getIntersection(this.fullPointer, m.fullPointer);
-    ptrs = addIds(ptrs, this.document);
-    return this.toView(ptrs)
-  };
+  methods$6.intersection = setOp(getIntersection);
 
   // only parts of a that b does not have
-  methods$6.not = function (m) {
-    m = getDoc(m, this);
-    let ptrs = subtract(this.fullPointer, m.fullPointer);
-    ptrs = addIds(ptrs, this.document);
-    return this.toView(ptrs)
-  };
+  methods$6.not = setOp(subtract);
   methods$6.difference = methods$6.not;
 
   // get opposite of a match
   methods$6.complement = function () {
-    const doc = this.all();
-    let ptrs = subtract(doc.fullPointer, this.fullPointer);
-    ptrs = addIds(ptrs, this.document);
-    return this.toView(ptrs)
+    return toView(this, subtract(this.all().fullPointer, this.fullPointer))
   };
 
   // remove overlaps
@@ -6335,7 +6339,7 @@
     }
   };
 
-  const api$5 = function (View) {
+  const api$d = function (View) {
 
     /** speedy match a sequence of matches */
     View.prototype.sweep = function (net, opts = {}) {
@@ -6357,7 +6361,7 @@
           o.pointer = [
             term.index[0],
             term.index[1],
-            ptr[1] + len
+            term.index[1] + len
           ];
         }
         return o
@@ -6380,6 +6384,28 @@
 
   };
 
+  const sets = new WeakMap();
+  const empty = new Set();
+
+  // Normalization replaces these arrays when plugins rebuild the tag graph.
+  const getTagSet = (tags) => {
+    if (!tags || tags.length === 0) {
+      return empty
+    }
+    let set = sets.get(tags);
+    if (!set) {
+      set = new Set(tags);
+      sets.set(tags, set);
+    }
+    return set
+  };
+
+  // strip the '#', then follow any alias
+  const resolveTag = (tag, aliases) => {
+    tag = tag.replace(/^#/, '');
+    return aliases?.[tag] || tag
+  };
+
   // Resolve actions and index hints once, alongside the match expression.
   const resolveAliases = (rule, aliases) => {
     const tag = value => {
@@ -6389,10 +6415,7 @@
       if (typeof value !== 'string') {
         return value
       }
-      return value.trim().split(/ +/).map(name => {
-        name = name.replace(/^#/, '');
-        return aliases[name] || name
-      }).join(' ')
+      return value.trim().split(/ +/).map(name => resolveTag(name, aliases)).join(' ')
     };
     const hook = value => {
       if (typeof value === 'string' && value.startsWith('#')) {
@@ -6462,8 +6485,8 @@
     const needs = [];
     regs.forEach(reg => {
       needs.push(getTokenNeeds(reg));
-      // support AND (foo && tag)
-      if (reg.operator === 'and' && reg.choices) {
+      // support AND (foo && tag) - but an optional or negative block requires nothing
+      if (reg.operator === 'and' && reg.choices && !reg.optional && !reg.negative) {
         reg.choices.forEach(oneSide => {
           oneSide.forEach(r => {
             needs.push(getTokenNeeds(r));
@@ -6502,7 +6525,7 @@
     return { wants, count }
   };
 
-  const parse$1 = function (matches, world) {
+  const parse$4 = function (matches, world) {
     const parseMatch = world.methods.one.parseMatch;
     matches.forEach(obj => {
       resolveAliases(obj, world.model.one.tagAliases);
@@ -6528,7 +6551,7 @@
       obj.minWords = obj.regs.filter(o => !o.optional).length;
       // The matcher excludes negative tokens from its own minimum. Cache that
       // separately rather than changing the sweep's existing length filter.
-      obj.minLength = obj.regs.filter(o => o.optional !== true && o.negative !== true).length;
+      obj.minLength = getMinLength(obj.regs);
     });
     return matches
   };
@@ -6579,18 +6602,13 @@
   // do some indexing on the list of matches
   const buildNet = function (matches, world) {
     // turn match-syntax into json
-    matches = parse$1(matches, world);
+    matches = parse$4(matches, world);
 
     // collect by wants and needs
     const hooks = {};
     matches.forEach(obj => {
-      // add needs
-      obj.needs.forEach(str => {
-        hooks[str] = Array.isArray(hooks[str]) ? hooks[str] : [];
-        hooks[str].push(obj);
-      });
-      // add wants
-      obj.wants.forEach(str => {
+      // add needs, then wants
+      obj.needs.concat(obj.wants).forEach(str => {
         hooks[str] = Array.isArray(hooks[str]) ? hooks[str] : [];
         hooks[str].push(obj);
       });
@@ -6754,7 +6772,7 @@
 
   // finally,
   // actually run these match-statements on the terms
-  const runMatch = function (maybeList, document, docCache, methods, opts) {
+  const runMatch = function (maybeList, document, methods, opts) {
     const results = [];
     for (let n = 0; n < maybeList.length; n += 1) {
       const sentence = [document[n]];
@@ -6786,11 +6804,7 @@
             //     }
             //   }
             // }
-            const todo = { ...m, pointer: ptr };
-            if (m.unTag !== undefined) {
-              todo.unTag = m.unTag;
-            }
-            results.push(todo);
+            results.push({ ...m, pointer: ptr });
           });
           //ok cool, can we stop early?
           if (opts.matchOne === true) {
@@ -6809,49 +6823,32 @@
     const maybeList = getHooks(docCache, net, document);
 
     // now actually run the matches
-    const results = runMatch(maybeList, document, docCache, methods, opts);
+    const results = runMatch(maybeList, document, methods, opts);
     // console.dir(results, { depth: 5 })
     return results
   };
 
-  const sets = new WeakMap();
-  const empty = new Set();
-
-  // Normalization replaces these arrays when plugins rebuild the tag graph.
-  const getTagSet = (tags) => {
-    if (!tags || tags.length === 0) {
-      return empty
-    }
-    let set = sets.get(tags);
-    if (!set) {
-      set = new Set(tags);
-      sets.set(tags, set);
-    }
-    return set
-  };
-
-  // is this tag consistent with the tags they already have?
-  const canBe$1 = function (terms, tag, model) {
-    const tagSet = model.one.tagSet;
+  // quick check if this tag will require any untagging
+  const canBe$1 = function (term, tag, tagSet) {
     if (!Object.hasOwn(tagSet, tag)) {
-      return true
+      return true // everything can be an unknown tag
     }
     const conflicts = getTagSet(tagSet[tag].not);
     if (conflicts.size === 0) {
       return true
     }
-    for (let i = 0; i < terms.length; i += 1) {
-      const term = terms[i];
-      for (const existing of term.tags) {
-        if (conflicts.has(existing)) {
-          return false //found a tag conflict - bail!
-        }
+    for (const existing of term.tags) {
+      if (conflicts.has(existing)) {
+        return false
       }
     }
     return true
   };
 
-  const tagger$1 = function (list, document, world) {
+  // is this tag consistent with the tags they already have?
+  const canBe = (terms, tag, model) => terms.every(term => canBe$1(term, tag, model.one.tagSet));
+
+  const tagger$2 = function (list, document, world) {
     const { model, methods } = world;
     const { getDoc, setTag, unTag } = methods.one;
     const looksPlural = methods.two.looksPlural;
@@ -6868,7 +6865,7 @@
       // handle 'safe' tag
       if (todo.safe === true) {
         // check for conflicting tags
-        if (canBe$1(terms, todo.tag, model) === false) {
+        if (canBe(terms, todo.tag, model) === false) {
           return
         }
         // dont tag half of a hyphenated word
@@ -6910,12 +6907,12 @@
   var methods$5 = {
     buildNet,
     bulkMatch: sweep$1,
-    bulkTagger: tagger$1
+    bulkTagger: tagger$2
   };
 
   var sweep = {
     lib: lib$2,
-    api: api$5,
+    api: api$d,
     methods: {
       one: methods$5,
     }
@@ -6924,10 +6921,7 @@
   const isMulti = / /;
 
   const addChunk = function (term, tag) {
-    if (tag === 'Noun') {
-      term.chunk = tag;
-    }
-    if (tag === 'Verb') {
+    if (tag === 'Noun' || tag === 'Verb') {
       term.chunk = tag;
     }
   };
@@ -6935,7 +6929,7 @@
   // eslint-disable-next-line max-params
   const tagTerm = function (term, tag, tagSet, isSafe, validated, reason) {
     // does it already have this tag?
-    if (term.tags.has(tag) === true) {
+    if (term.tags.has(tag)) {
       return null
     }
     // allow this shorthand in multiple-tag strings
@@ -6946,7 +6940,7 @@
     if (term.frozen === true) {
       isSafe = true;
     }
-    const previous = debug$3.tags ? debug$3.before(term) : null;
+    const previous = debug$2.tags ? debug$2.before(term) : null;
     // for known tags, do logical dependencies first
     const known = tagSet[tag];
     if (known) {
@@ -6978,7 +6972,7 @@
     // add a chunk too, if it's easy
     addChunk(term, tag);
     if (previous) {
-      debug$3.log(term, previous, reason);
+      debug$2.log(term, previous, reason);
     }
     return true
   };
@@ -6988,11 +6982,9 @@
   const multiTag = function (terms, tagString, tagSet, aliases, isSafe, reason) {
     const tags = tagString.split(isMulti);
     terms.forEach((term, i) => {
-      let tag = tags[i];
+      const tag = tags[i];
       if (tag) {
-        tag = tag.replace(/^#/, '');
-        tag = aliases?.[tag] || tag;
-        tagTerm(term, tag, tagSet, isSafe, undefined, reason);
+        tagTerm(term, resolveTag(tag, aliases), tagSet, isSafe, undefined, reason);
       }
     });
   };
@@ -7005,7 +6997,7 @@
     if (!tag) {
       return
     }
-    if (Array.isArray(tag) === true) {
+    if (Array.isArray(tag)) {
       tag.forEach(tg => setTag(terms, tg, world, isSafe, reason));
       return
     }
@@ -7019,9 +7011,7 @@
       multiTag(terms, tag, tagSet, world.model.one.tagAliases, isSafe, reason);
       return
     }
-    tag = tag.replace(/^#/, '');
-    tag = world.model.one.tagAliases?.[tag] || tag;
-    // let set = false
+    tag = resolveTag(tag, world.model.one.tagAliases);
     for (let i = 0; i < terms.length; i += 1) {
       tagTerm(terms[i], tag, tagSet, isSafe, validated, reason);
     }
@@ -7037,12 +7027,12 @@
       if (term.frozen === true) {
         continue
       }
-      const previous = debug$3.tags ? debug$3.before(term) : null;
+      const previous = debug$2.tags ? debug$2.before(term) : null;
       // support clearing all tags, with '*'
       if (tag === '*') {
         term.tags.clear();
         if (previous) {
-          debug$3.log(term, previous, reason);
+          debug$2.log(term, previous, reason);
         }
         continue
       }
@@ -7056,26 +7046,9 @@
       }
       term.tags.delete(tag);
       if (previous) {
-        debug$3.log(term, previous, reason);
+        debug$2.log(term, previous, reason);
       }
     }
-  };
-
-  // quick check if this tag will require any untagging
-  const canBe = function (term, tag, tagSet) {
-    if (!Object.hasOwn(tagSet, tag)) {
-      return true // everything can be an unknown tag
-    }
-    const conflicts = getTagSet(tagSet[tag].not);
-    if (conflicts.size === 0) {
-      return true
-    }
-    for (const existing of term.tags) {
-      if (conflicts.has(existing)) {
-        return false
-      }
-    }
-    return true
   };
 
   const validate$1 = function (node) {
@@ -7123,7 +7096,7 @@
           delete node.parent; //no-longer needed
           parent.children.push(node);
         } else {
-          console.warn(`[Grad] - missing node '${node.parent}'`); // eslint-disable-line no-console
+          console.warn(`[Graph] - missing node '${node.parent}'`); // eslint-disable-line no-console
         }
         return
       }
@@ -7193,44 +7166,6 @@
     }, false);
   };
 
-  // https://stackoverflow.com/questions/9781218/how-to-change-node-jss-console-font-color
-
-  const reset = '\x1b[0m';
-  //cheaper than requiring chalk
-  const cli = {
-    // green: str => '\x1b[32m' + str + reset,
-    red: str => '\x1b[31m' + str + reset,
-    // blue: str => '\x1b[34m' + str + reset,
-    // magenta: str => '\x1b[35m' + str + reset,
-    // cyan: str => '\x1b[36m' + str + reset,
-    // yellow: str => '\x1b[33m' + str + reset,
-    // black: str => '\x1b[30m' + str + reset,
-    dim: str => '\x1b[2m' + str + reset,
-  };
-
-  const indent = '    ';
-
-  const toText$1 = function (json, color) {
-    let arrow = '-> ';
-    if (color) {
-      arrow = cli.dim('→ ');
-    }
-    let txt = '';
-    const rows = byDepth(json);
-    rows.forEach((node, i) => {
-      let label = node.id || '';
-      if (color) {
-        label = cli.red(label);
-      }
-      if (i === 0 && !node.id) {
-        return //skip empty root
-      }
-      const depth = node._cache.parents.length;
-      txt += indent.repeat(depth) + arrow + label + '\n';
-    });
-    return txt
-  };
-
   const toArray$1 = function (json) {
     // The tag formatter only reads these graph-owned nodes.
     const nodes = byDepth(json);
@@ -7240,29 +7175,6 @@
       nodes.shift();
     }
     return nodes
-  };
-
-  // Keep this dispatch intact: an array-only version regresses V8 benchmarks.
-  const fmts = {
-    text: toText$1,
-    txt: toText$1,
-    array: toArray$1,
-    flat: toArray$1,
-  };
-
-  const out = function (root, label) {
-    // return internal json
-    if (label === 'nested' || label === 'json') {
-      return root
-    }
-    if (label === 'debug') {
-      console.log(toText$1(root, true)); // eslint-disable-line no-console
-      return null
-    }
-    if (fmts.hasOwnProperty(label)) {
-      return fmts[label](root)
-    }
-    return root
   };
 
   // The tag-inheritance subset of grad-school;
@@ -7284,9 +7196,10 @@
       fillDown(this.json);
       return this
     }
-    out(fmt) {
+    // the graph's nodes, parents first
+    toArray() {
       // fillDown changes properties, so the cached graph relationships still hold.
-      return out(this.json, fmt)
+      return toArray$1(this.json)
     }
   }
 
@@ -7320,6 +7233,7 @@
   // convert tags to our final format
   const fmt = function (nodes) {
     const res = {};
+    const each = fn => Object.keys(res).forEach(fn);
     nodes.forEach(node => {
       const { not, also, is, novel } = node.props;
       let parents = node._cache.parents;
@@ -7363,8 +7277,8 @@
       resolved.add(tag);
       return res[tag].parents
     };
-    Object.keys(res).forEach(tag => resolveParents(tag));
-    Object.keys(res).forEach(tag => {
+    each(resolveParents);
+    each(tag => {
       res[tag].parents.forEach(parent => {
         if (res[parent]) {
           res[parent].children.push(tag);
@@ -7375,8 +7289,8 @@
     // Inherit exclusions through every parent, then exclude all descendants of
     // each conflicting tag. Read a snapshot to keep this independent of order.
     const exclusions = {};
-    Object.keys(res).forEach(tag => { exclusions[tag] = res[tag].not; });
-    Object.keys(res).forEach(k => {
+    each(tag => { exclusions[tag] = res[tag].not; });
+    each(k => {
       const nots = new Set(exclusions[k]);
       res[k].parents.forEach(parent => {
         for (const not of exclusions[parent] || []) {
@@ -7448,41 +7362,38 @@
   const addImplied = function (tags) {
     const aliases = compileAliases(tags);
     const resolve = tag => aliases[tag] || tag;
+    // add an implicit entry for any tag we reference
+    const ensure = tag => {
+      if (!Object.hasOwn(tags, tag)) {
+        tags[tag] = {};
+      }
+    };
     Object.keys(tags).forEach(k => {
+      const o = tags[k];
       // support deprecated fmts
-      if (tags[k].isA) {
-        tags[k].is = tags[k].isA;
+      if (o.isA) {
+        o.is = o.isA;
       }
-      if (tags[k].notA) {
-        tags[k].not = tags[k].notA;
+      if (o.notA) {
+        o.not = o.notA;
       }
-      if (typeof tags[k].is === 'string') {
-        tags[k].is = resolve(tags[k].is);
+      if (typeof o.is === 'string') {
+        o.is = resolve(o.is);
       }
-      if (tags[k].also) {
-        tags[k].also = toArr(tags[k].also).map(resolve);
+      if (o.also) {
+        o.also = toArr(o.also).map(resolve);
       }
-      if (tags[k].not) {
-        tags[k].not = toArr(tags[k].not).map(resolve);
+      if (o.not) {
+        o.not = toArr(o.not).map(resolve);
       }
       // add any implicit 'is' tags
-      if (tags[k].is && typeof tags[k].is === 'string') {
-        if (!Object.hasOwn(tags, tags[k].is)) {
-          tags[tags[k].is] = {};
-        }
+      if (o.is && typeof o.is === 'string') {
+        ensure(o.is);
       }
       // Additional parents need entries too, including parents introduced by plugins.
-      toArr(tags[k].also).forEach(parent => {
-        if (!Object.hasOwn(tags, parent)) {
-          tags[parent] = {};
-        }
-      });
+      toArr(o.also).forEach(ensure);
       // add any implicit 'not' tags
-      toArr(tags[k].not).forEach(excluded => {
-        if (!Object.hasOwn(tags, excluded)) {
-          tags[excluded] = {};
-        }
-      });
+      toArr(o.not).forEach(ensure);
     });
     return tags
   };
@@ -7496,13 +7407,14 @@
 
     // property validation
     Object.keys(tags).forEach(k => {
-      if (tags[k].aliases !== undefined) {
-        tags[k].aliases = toArr(tags[k].aliases);
+      const o = tags[k];
+      if (o.aliases !== undefined) {
+        o.aliases = toArr(o.aliases);
       }
-      tags[k].children = toArr(tags[k].children);
-      tags[k].not = toArr(tags[k].not);
-      if (tags[k].also) {
-        tags[k].also = toArr(tags[k].also);
+      o.children = toArr(o.children);
+      o.not = toArr(o.not);
+      if (o.also) {
+        o.also = toArr(o.also);
       }
     });
     // not links are bi-directional
@@ -7527,13 +7439,12 @@
       return { id: k, parent: o.is, props, children: [], alias: o.alias, aliases: o.aliases?.slice() }
     });
     const graph$1 = graph(flatList).cache().fillDown();
-    return graph$1.out('array')
+    return graph$1.toArray()
   };
 
   const fromUser = function (tags) {
-    Object.keys(tags).forEach(k => {
-      tags[k] = { ...tags[k] };
-      tags[k].novel = true;
+    Object.entries(tags).forEach(([k, v]) => {
+      tags[k] = { ...v, novel: true };
     });
     return tags
   };
@@ -7560,34 +7471,30 @@
       setTag,
       unTag,
       addTags: addTags$1,
-      canBe,
+      canBe: canBe$1,
     },
   };
 
-  /* eslint no-console: 0 */
+  // shared guards - returns the terms to change, or null
+  const prep = function (view, input) {
+    if (!view.found || !input) {
+      return null
+    }
+    const terms = view.termList();
+    if (terms.length === 0) {
+      return null
+    }
+    return terms
+  };
 
   const fns = {
     /** add a given tag, to all these terms */
     tag: function (input, reason = '', isSafe) {
-      if (!this.found || !input) {
-        return this
+      const terms = prep(this, input);
+      if (terms) {
+        this.methods.one.setTag(terms, input, this.world, isSafe, reason);
+        this.uncache();
       }
-      const terms = this.termList();
-      if (terms.length === 0) {
-        return this
-      }
-      const { methods, verbose, world } = this;
-      // logger
-      if (verbose === true) {
-        console.log(' +  ', input, reason || '');
-      }
-      if (Array.isArray(input)) {
-        input.forEach(tag => methods.one.setTag(terms, tag, world, isSafe, reason));
-      } else {
-        methods.one.setTag(terms, input, world, isSafe, reason);
-      }
-      // uncache
-      this.uncache();
       return this
     },
 
@@ -7598,46 +7505,27 @@
 
     /** remove a given tag from all these terms */
     unTag: function (input, reason) {
-      if (!this.found || !input) {
-        return this
+      const terms = prep(this, input);
+      if (terms) {
+        const { methods, model } = this;
+        const { tagSet, tagAliases } = model.one;
+        const list = Array.isArray(input) ? input : [input];
+        list.forEach(tag => methods.one.unTag(terms, resolveTag(tag.trim(), tagAliases), tagSet, reason));
+        this.uncache();
       }
-      const terms = this.termList();
-      if (terms.length === 0) {
-        return this
-      }
-      const { methods, verbose, model } = this;
-      // logger
-      if (verbose === true) {
-        console.log(' -  ', input, reason || '');
-      }
-      const tagSet = model.one.tagSet;
-      const resolve = tag => {
-        tag = tag.trim().replace(/^#/, '');
-        return model.one.tagAliases[tag] || tag
-      };
-      if (Array.isArray(input)) {
-        input.forEach(tag => methods.one.unTag(terms, resolve(tag), tagSet, reason));
-      } else {
-        methods.one.unTag(terms, resolve(input), tagSet, reason);
-      }
-      // uncache
-      this.uncache();
       return this
     },
 
     /** return only the terms that can be this tag  */
     canBe: function (tag) {
-      tag = tag.replace(/^#/, '');
-      tag = this.model.one.tagAliases[tag] || tag;
-      const tagSet = this.model.one.tagSet;
+      const { tagSet, tagAliases } = this.model.one;
+      tag = resolveTag(tag, tagAliases);
       const canBe = this.methods.one.canBe;
       const nope = [];
-      this.document.forEach((terms, n) => {
-        terms.forEach((term, i) => {
-          if (!canBe(term, tag, tagSet)) {
-            nope.push([n, i, i + 1]);
-          }
-        });
+      eachTerm(this.document, (term, terms, i, n) => {
+        if (!canBe(term, tag, tagSet)) {
+          nope.push([n, i, i + 1]);
+        }
       });
       const noDoc = this.update(nope);
       return this.difference(noDoc)
@@ -7686,11 +7574,9 @@
   const tagRank = function (view) {
     const { document, world } = view;
     const tagSet = world.model.one.tagSet;
-    document.forEach(terms => {
-      terms.forEach(term => {
-        const tags = Array.from(term.tags);
-        term.tagRank = sortByKids(tags, tagSet);
-      });
+    eachTerm(document, term => {
+      const tags = Array.from(term.tags);
+      term.tagRank = sortByKids(tags, tagSet);
     });
   };
 
@@ -7775,99 +7661,131 @@
   };
 
   // a letter, number, or symbol/emoji in any script - otherwise it's only punctuation
-  const hasLetter$1 = /[\p{L}\p{N}\p{So}]/u;
+  const hasLetter$2 = /[\p{L}\p{N}\p{So}]/u;
   const hasSomething$1 = /\S/;
 
   const notEmpty = function (splits) {
     const chunks = [];
+    let lead = ''; // whitespace+punctuation, before the first chunk
     for (let i = 0; i < splits.length; i++) {
       const s = splits[i];
       if (s === undefined || s === '') {
         continue
       }
       //this is meaningful whitespace
-      if (hasSomething$1.test(s) === false || hasLetter$1.test(s) === false) {
+      if (!hasSomething$1.test(s) || !hasLetter$2.test(s)) {
         //add it to the last one
         if (chunks[chunks.length - 1]) {
           chunks[chunks.length - 1] += s;
           continue
         } else if (splits[i + 1]) {
           //add it to the next one
-          splits[i + 1] = s + splits[i + 1];
+          lead += s;
           continue
         }
       }
       //else, only whitespace, no terms, no sentence
-      chunks.push(s);
+      chunks.push(lead + s);
+      lead = '';
     }
     return chunks
   };
+
+  const hasLetter$1 = /\p{L}/u;
 
   const hasNewline = function (c) {
     return Boolean(/\n$/.test(c))
   };
 
   //loop through these chunks, and join the non-sentence chunks back together..
+  // (only check the end of the joined text - re-reading it for every chunk is quadratic)
   const smartMerge = function (chunks, world) {
     const isSentence = world.methods.one.tokenize.isSentence;
     const abbrevs = world.model.one.abbreviations || new Set();
 
     const sentences = [];
+    let sentence = '';
+    let tail = '';
+    let foundLetter = false;
     for (let i = 0; i < chunks.length; i++) {
       const c = chunks[i];
+      sentence += c;
+      tail = (tail + c).slice(-64);
+      foundLetter ||= hasLetter$1.test(c);
       //should this chunk be combined with the next one?
-      if (chunks[i + 1] && !isSentence(c, abbrevs) && !hasNewline(c)) {
-        chunks[i + 1] = c + (chunks[i + 1] || '');
-      } else if (c && c.length > 0) {
-        //this chunk is a proper sentence..
-        sentences.push(c);
-        chunks[i] = '';
+      if (chunks[i + 1] && !isSentence(tail, abbrevs, foundLetter) && !hasNewline(c)) {
+        continue
       }
+      //this chunk is a proper sentence..
+      if (sentence.length > 0) {
+        sentences.push(sentence);
+      }
+      sentence = '';
+      tail = '';
+      foundLetter = false;
     }
     return sentences
   };
 
-  /* eslint-disable regexp/no-dupe-characters-character-class */
-
   // merge embedded quotes into 1 sentence
   // like - 'he said "no!" and left.'
-  const MAX_QUOTE = 280;// ¯\_(ツ)_/¯
+  const MAX_QUOTE = 280; // ¯\_(ツ)_/¯
+  const MAX_AHEAD = 5;
 
+  // each opening quote, and the marks that may close it
+  // (some marks open a quote in one language, and close it in another)
+  // a third mark means 'not an opener, when that one is around'
   // don't support single-quotes for multi-sentences
-  const pairs = {
-    '\u0022': '\u0022', // 'StraightDoubleQuotes'
-    '\uFF02': '\uFF02', // 'StraightDoubleQuotesWide'
-    // '\u0027': '\u0027', // 'StraightSingleQuotes'
-    '\u201C': '\u201D', // 'CommaDoubleQuotes'
-    // '\u2018': '\u2019', // 'CommaSingleQuotes'
-    '\u201F': '\u201D', // 'CurlyDoubleQuotesReversed'
-    // '\u201B': '\u2019', // 'CurlySingleQuotesReversed'
-    '\u201E': '\u201D', // 'LowCurlyDoubleQuotes'
-    '\u2E42': '\u201D', // 'LowCurlyDoubleQuotesReversed'
-    '\u201A': '\u2019', // 'LowCurlySingleQuotes'
-    '\u00AB': '\u00BB', // 'AngleDoubleQuotes'
-    '\u2039': '\u203A', // 'AngleSingleQuotes'
-    '\u2035': '\u2032', // 'PrimeSingleQuotes'
-    '\u2036': '\u2033', // 'PrimeDoubleQuotes'
-    '\u2037': '\u2034', // 'PrimeTripleQuotes'
-    '\u301D': '\u301E', // 'PrimeDoubleQuotes'
-    // '\u0060': '\u00B4', // 'PrimeSingleQuotes'
-    '\u301F': '\u301E', // 'LowPrimeDoubleQuotesReversed'
-    '\u300C': '\u300D', // 'CornerBrackets' 「」
-    '\u300E': '\u300F', // 'WhiteCornerBrackets' 『』
-  };
-  const openQuote = RegExp('[' + Object.keys(pairs).join('') + ']', 'g');
-  const closeQuote = RegExp('[' + Object.values(pairs).join('') + ']', 'g');
+  const pairs$2 = [
+    ['\u0022', '\u0022'], // straight
+    ['\uFF02', '\uFF02'], // wide
+    ['\u201C', '\u201D', '\u201E'], // english (but it closes a german one)
+    ['\u201F', '\u201D'], // reversed
+    ['\u201E', '\u201D\u201C'], // polish, german
+    ['\u2E42', '\u201D'], // low-reversed
+    ['\u201A', '\u2019\u2018'], // low-single, german
+    ['\u00AB', '\u00BB'], // french
+    ['\u00BB', '\u00AB'], // german
+    ['\u2039', '\u203A'], // single
+    ['\u203A', '\u2039'], // single, reversed
+    ['\u2035', '\u2032'], // prime
+    ['\u2036', '\u2033'], // double-prime
+    ['\u2037', '\u2034'], // triple-prime
+    ['\u301D', '\u301E'], // prime
+    ['\u301F', '\u301E'], // low-prime
+    ['\u300C', '\u300D'], // corner
+    ['\u300E', '\u300F'], // white-corner
+  ];
 
-  const closesQuote = function (str) {
-    if (!str) {
+  // any opening mark - most sentences have none
+  const hasQuote = new RegExp('[' + pairs$2.map(a => a[0]).join('') + ']');
+
+  const count$1 = function (str, chars) {
+    let n = 0;
+    for (const c of str) {
+      if (chars.includes(c)) {
+        n += 1;
+      }
+    }
+    return n
+  };
+
+  // is there a quotation here, that hasn't closed yet?
+  const isOpen = function (str) {
+    if (!hasQuote.test(str)) {
       return false
     }
-    const m = str.match(closeQuote);
-    if (m !== null && m.length === 1) {
-      return true
-    }
-    return false
+    return pairs$2.some(([open, close, unless]) => {
+      const n = count$1(str, open);
+      if (n === 0 || (unless && str.includes(unless))) {
+        return false
+      }
+      // the same mark opens and closes
+      if (open === close) {
+        return n % 2 === 1
+      }
+      return n > count$1(str, close)
+    })
   };
 
   // allow micro-sentences when inside a quotation, like:
@@ -7875,40 +7793,25 @@
   const quoteMerge = function (splits) {
     const arr = [];
     for (let i = 0; i < splits.length; i += 1) {
-      const split = splits[i];
-      // do we have an open-quote and not a closed one?
-      const m = split.match(openQuote);
-      if (m !== null && m.length === 1) {
-        // is the quote already closed in this chunk? - '“Yes!” said Tom. “No!” said Ann.'
-        const closed = split.match(closeQuote);
-        if (closed !== null && closed[0] !== m[0]) {
-          arr.push(split);
-          continue
-        }
-
-        // look at the next sentence for a closing quote,
-        if (closesQuote(splits[i + 1]) && splits[i + 1].length < MAX_QUOTE) {
-          splits[i] += splits[i + 1];// merge them
-          arr.push(splits[i]);
-          splits[i + 1] = '';
-          i += 1;
-          continue
-        }
-        // look at n+2 for a closing quote,
-        if (closesQuote(splits[i + 2])) {
-          const toAdd = splits[i + 1] + splits[i + 2];// merge them all
+      let str = splits[i];
+      if (isOpen(str)) {
+        // look ahead for the sentence that closes it
+        let toAdd = '';
+        for (let n = i + 1; n < splits.length && n - i <= MAX_AHEAD; n += 1) {
+          toAdd += splits[n];
           //make sure it's not too-long
-          if (toAdd.length < MAX_QUOTE) {
-            splits[i] += toAdd;
-            arr.push(splits[i]);
-            splits[i + 1] = '';
-            splits[i + 2] = '';
-            i += 2;
-            continue
+          if (toAdd.length >= MAX_QUOTE) {
+            break
+          }
+          if (!isOpen(str + toAdd)) {
+            // merge them all
+            str += toAdd;
+            i = n;
+            break
           }
         }
       }
-      arr.push(splits[i]);
+      arr.push(str);
     }
     return arr
   };
@@ -7917,18 +7820,18 @@
 
   // support unicode variants?
   // https://stackoverflow.com/questions/13535172/list-of-all-unicodes-open-close-brackets
-  const hasOpen = /[(\uFF08]/g;
-  const hasClosed = /[)\uFF09]/g;
+  const hasOpen$2 = /[(\uFF08]/g;
+  const hasClosed$2 = /[)\uFF09]/g;
   const mergeParens = function (splits) {
     const arr = [];
     for (let i = 0; i < splits.length; i += 1) {
       const split = splits[i];
-      const m = split.match(hasOpen);
+      const m = split.match(hasOpen$2);
       if (m !== null && m.length === 1) {
         // look at next sentence, for closing parenthesis
         if (splits[i + 1] && splits[i + 1].length < MAX_LEN) {
-          const m2 = splits[i + 1].match(hasClosed);
-          if (m2 !== null && m.length === 1 && !hasOpen.test(splits[i + 1])) {
+          const m2 = splits[i + 1].match(hasClosed$2);
+          if (m2 !== null && m.length === 1 && !hasOpen$2.test(splits[i + 1])) {
             // merge in 2nd sentence
             splits[i] += splits[i + 1];
             arr.push(splits[i]);
@@ -7953,7 +7856,7 @@
     text ||= '';
     text = String(text);
     // Ensure it 'smells like' a sentence
-    if (!text || typeof text !== 'string' || hasSomething.test(text) === false) {
+    if (!text || typeof text !== 'string' || !hasSomething.test(text)) {
       return []
     }
     // First do a greedy-split..
@@ -8014,33 +7917,29 @@
   const isBoundary = /^[!?.]+$/;
   const naiiveSplit = /(\S+)/;
 
-  let notWord = [
-    '.',
-    '?',
-    '!',
-    ':',
-    ';',
-    '-',
-    '–',
-    '—',
-    '--',
-    '...',
-    '(',
-    ')',
-    '[',
-    ']',
-    '"',
-    "'",
-    '`',
-    '«',
-    '»',
-    '*',
-    '•',
-  ];
-  notWord = notWord.reduce((h, c) => {
-    h[c] = true;
-    return h
-  }, {});
+  const notWord = new Set(toList(`
+.
+?
+!
+:
+;
+-
+–
+—
+--
+...
+(
+)
+[
+]
+"
+'
+\`
+«
+»
+*
+•
+`));
 
   //turn a string into an array of strings (naiive for now, lumped later)
   const splitWords = function (str, model) {
@@ -8057,7 +7956,7 @@
     const words = str.split(naiiveSplit);
     for (let i = 0; i < words.length; i++) {
       //split 'one-two'
-      if (hasHyphen$1(words[i], model) === true) {
+      if (hasHyphen$1(words[i], model)) {
         arr = arr.concat(splitHyphens$1(words[i]));
         continue
       }
@@ -8068,7 +7967,7 @@
     for (let i = 0; i < arr.length; i++) {
       const word = arr[i];
       //if it's more than a whitespace
-      if (wordlike.test(word) === true && Object.hasOwn(notWord, word) === false && isBoundary.test(word) === false) {
+      if (wordlike.test(word) && !notWord.has(word) && !isBoundary.test(word)) {
         //put whitespace on end of previous term, if possible
         if (result.length > 0) {
           result[result.length - 1] += carry;
@@ -8101,9 +8000,12 @@
 
   //we have slightly different rules for start/end - like #hashtags.
   const isLetter = /\p{Letter}/u;
-  const isNumber$1 = /[\p{Number}\p{Currency_Symbol}]/u;
+  const isMark = /\p{Mark}/u;
+  const isNumber = /[\p{Number}\p{Currency_Symbol}]/u;
   const hasAcronym = /^[a-z]\.([a-z]\.)+/i;
   const chillin = /[sn]['’]$/;
+  // a leading apostrophe that stands for letters - 'tis, 'em, 'cause
+  const elision = /^['’](tis|twas|em|cause|til|bout|round)\b/i;
   const isFullNumber = /^[(+\-]?\d+(th|st|nd|rd)?[)+\-]?$/;
   const openers = { ')': '(', ']': '[', '}': '{' };
 
@@ -8125,6 +8027,7 @@
     // quick lookup for allowed pre/post punctuation
     const { prePunctuation, postPunctuation, emoticons } = model.one;
     const original = str;
+    const trimmed = str.trim();
     let pre = '';
     let post = '';
     const chars = Array.from(str);
@@ -8132,8 +8035,8 @@
     let end = chars.length;
 
     // punctuation-only words, like '<3'
-    if (Object.hasOwn(emoticons, str.trim())) {
-      return { str: str.trim(), pre, post: ' ' } //not great
+    if (Object.hasOwn(emoticons, trimmed)) {
+      return { str: trimmed, pre, post: ' ' } //not great
     }
 
     // Locate the first retained code point without shifting the array.
@@ -8144,16 +8047,16 @@
         break//keep it
       }
       // keep '+' or '-' only before a number
-      if ((c === '+' || c === '-' || c === '(') && isFullNumber.test(str.trim())) {
-        break//done
-      }
-      // '97 - year short-form
-      if (c === "'" && c.length === 3 && isNumber$1.test(chars[start + 1])) {
+      if ((c === '+' || c === '-' || c === '(') && isFullNumber.test(trimmed)) {
         break//done
       }
       // start of word
-      if (isLetter.test(c) || isNumber$1.test(c)) {
+      if (isLetter.test(c) || isNumber.test(c)) {
         break //done
+      }
+      // keep an elided apostrophe - 'tis
+      if ((c === "'" || c === '’') && elision.test(chars.slice(start).join(''))) {
+        break//keep it
       }
       // punctuation
       start++;
@@ -8167,19 +8070,31 @@
         break//keep it
       }
       // start of word
-      if (isLetter.test(c) || isNumber$1.test(c)) {
+      if (isLetter.test(c) || isNumber.test(c)) {
         break //done
       }
+      // Keep marks attached to letters, but not variation selectors after symbols.
+      if (isMark.test(c)) {
+        let base = end - 2;
+        while (base >= start && isMark.test(chars[base])) {
+          base--;
+        }
+        if (base >= start && isLetter.test(chars[base])) {
+          break
+        }
+        end = base + 1;
+        continue
+      }
       // F.B.I.
-      if (c === '.' && hasAcronym.test(original) === true) {
+      if (c === '.' && hasAcronym.test(original)) {
         break//keep it
       }
       //  keep s-apostrophe - "flanders'" or "chillin'"
-      if (c === "'" && chillin.test(original) === true) {
+      if (c === "'" && chillin.test(original)) {
         break//keep it
       }
       // keep '+' or ')' only for a number like (800) or 500+
-      if ((c === '+' || c === ')') && isFullNumber.test(str.trim())) {
+      if ((c === '+' || c === ')') && isFullNumber.test(trimmed)) {
         break//done
       }
       if (Object.hasOwn(openers, c) && closesInside(chars, start, end)) {
@@ -8203,7 +8118,7 @@
     return { str, pre, post }
   };
 
-  const parseTerm = (txt, model) => {
+  const parseTerm$1 = (txt, model) => {
     // cleanup any punctuation as whitespace
     const { str, pre, post } = normalizePunctuation(txt, model);
     const parsed = {
@@ -8248,9 +8163,9 @@
     //en-dash
     str = str.replaceAll('–', '-');
     //strip leading & trailing grammatical punctuation
-    if (/^[:;]/.test(str) === false) {
+    if (!/^[:;]/.test(str)) {
       str = trimPunctuation(str, /[",.!:;?)]/);
-      str = str.replace(/^['"(]+/g, '');
+      str = str.replace(/^['’"(]+/g, '');
     }
     // remove zero-width characters
     str = str.replace(/[\u200B-\u200D\uFEFF]/g, '');
@@ -8266,30 +8181,14 @@
   };
 
   // do acronyms need to be ASCII?  ... kind of?
-  const periodAcronym$1 = /^([A-Z]\.)+[A-Z]?,?$/;
-  const oneLetterAcronym$1 = /^[A-Z]\.,?$/;
-  const noPeriodAcronym$1 = /^[A-Z]{2,}('s|,)?$/;
-  const lowerCaseAcronym$1 = /^([a-z]\.)+[a-z]\.?$/;
+  const acronyms = [
+    /^([A-Z]\.)+[A-Z]?,?$/, //like N.D.A
+    /^([a-z]\.)+[a-z]\.?$/, //like c.e.o
+    /^[A-Z]\.,?$/, //like 'F.'
+    /^[A-Z]{2,}('s|,)?$/, //like NDA
+  ];
 
-  const isAcronym$2 = function (str) {
-    //like N.D.A
-    if (periodAcronym$1.test(str) === true) {
-      return true
-    }
-    //like c.e.o
-    if (lowerCaseAcronym$1.test(str) === true) {
-      return true
-    }
-    //like 'F.'
-    if (oneLetterAcronym$1.test(str) === true) {
-      return true
-    }
-    //like NDA
-    if (noPeriodAcronym$1.test(str) === true) {
-      return true
-    }
-    return false
-  };
+  const isAcronym$2 = str => acronyms.some(re => re.test(str));
 
   const doAcronym = function (str) {
     if (isAcronym$2(str)) {
@@ -8310,7 +8209,7 @@
   };
 
   // turn a string input into a 'document' json format
-  const parse = function (input, world) {
+  const parse$3 = function (input, world) {
     const { methods, model } = world;
     const { splitSentences, splitTerms, splitWhitespace } = methods.one.tokenize;
     input ||= '';
@@ -8334,16 +8233,18 @@
   const hasEllipse = /(?:\u2026|\.{2}) *$/; // '...'
   const hasLetter = /\p{L}/u;
   const hasPeriod = /\. *$/;
-  const leadInit = /^[A-Z]\. $/; // "W. Kensington"
+  const leadInit = /^\p{Lu}\. $/u; // "W. Kensington"
+  // an initial in any alphabet - 'А. С. Пушкин'
+  const isInitial = /[ .]\p{Lu}\. *$/u;
 
-  /** does this look like a sentence? */
-  const isSentence = function (str, abbrevs) {
+  /** does this look like a sentence? - str can be the end of it, if foundLetter is given */
+  const isSentence = function (str, abbrevs, foundLetter = hasLetter.test(str)) {
     // must have a letter
-    if (hasLetter.test(str) === false) {
+    if (foundLetter === false) {
       return false
     }
     // check for 'F.B.I.'
-    if (isAcronym$1.test(str) === true) {
+    if (isAcronym$1.test(str) || isInitial.test(str)) {
       return false
     }
     // check for leading initial - "W. Kensington"
@@ -8351,14 +8252,14 @@
       return false
     }
     //check for '...'
-    if (hasEllipse.test(str) === true) {
+    if (hasEllipse.test(str)) {
       return false
     }
     const txt = str.replace(/[.!?\u203D\u2E18\u203C\u2047-\u2049] *$/, '');
     const words = txt.split(' ');
     const lastWord = words[words.length - 1].toLowerCase();
     // check for 'Mr.' (and not mr?)
-    if (Object.hasOwn(abbrevs, lastWord) === true && hasPeriod.test(str) === true) {
+    if (Object.hasOwn(abbrevs, lastWord) && hasPeriod.test(str)) {
       return false
     }
     // //check for jeopardy!
@@ -8375,13 +8276,13 @@
         splitSentences,
         isSentence,
         splitTerms: splitWords,
-        splitWhitespace: parseTerm,
-        fromString: parse,
+        splitWhitespace: parseTerm$1,
+        fromString: parse$3,
       },
     },
   };
 
-  const aliases = {
+  const aliases$1 = {
     '&': 'and',
     '@': 'at',
     '%': 'percent',
@@ -8389,243 +8290,265 @@
     'bein': 'being',
   };
 
-  var misc$1 = [
-    'approx',
-    'apt',
-    'bc',
-    'cyn',
-    'eg',
-    'esp',
-    'est',
-    'etc',
-    'ex',
-    'exp',
-    'prob', //probably
-    'pron', // Pronunciation
-    'gal', //gallon
-    'min',
-    'pseud',
-    'fig', //figure
-    'jd',
-    'lat', //latitude
-    'lng', //longitude
-    'vol', //volume
-    'fm', //not am
-    'def', //definition
-    'misc',
-    'plz', //please
-    'ea', //each
-    'ps',
-    'sec', //second
-    'pt',
-    'pref', //preface
-    'pl', //plural
-    'pp', //pages
-    'qt', //quarter
-    'fr', //french
-    'sq',
-    'nee', //given name at birth
-    'ss', //ship, or sections
-    'tel',
-    'temp',
-    'vet',
-    'ver', //version
-    'fem', //feminine
-    'masc', //masculine
-    'eng', //engineering/english
-    'adj', //adjective
-    'vb', //verb
-    'rb', //adverb
-    'inf', //infinitive
-    'situ', // in situ
-    'vivo',
-    'vitro',
-    'wr', //world record
-  ];
+  // prob=probably, pron=pronunciation, gal=gallon, fig=figure, lat/lng=latitude/longitude,
+  // vol=volume, fm (not am), def=definition, plz=please, ea=each, sec=second, pref=preface,
+  // pl=plural, pp=pages, qt=quarter, fr=french, nee=given name at birth, ss=ship or sections,
+  // ver=version, fem/masc, eng=engineering/english, adj/vb/rb/inf=grammar, situ/vivo/vitro=in situ..
+  // wr=world record
+  var misc$3 = toList(`
+approx
+apt
+bc
+cyn
+eg
+esp
+est
+etc
+ex
+exp
+prob
+pron
+gal
+min
+pseud
+fig
+jd
+lat
+lng
+vol
+fm
+def
+misc
+plz
+ea
+ps
+sec
+pt
+pref
+pl
+pp
+qt
+fr
+sq
+nee
+ss
+tel
+temp
+vet
+ver
+fem
+masc
+eng
+adj
+vb
+rb
+inf
+situ
+vivo
+vitro
+wr
+`);
 
-  var honorifics = [
-    'adj',
-    'adm',
-    'adv',
-    'asst',
-    'atty',
-    'bldg',
-    'brig',
-    'capt',
-    'cmdr',
-    'comdr',
-    'cpl',
-    'det',
-    'dr',
-    'esq',
-    'gen',
-    'gov',
-    'hon',
-    'jr',
-    'llb',
-    'lt',
-    'maj',
-    'messrs',
-    'mlle',
-    'mme',
-    'mr',
-    'mrs',
-    'ms',
-    'mstr',
-    'phd',
-    'prof',
-    'pvt',
-    'rep',
-    'reps',
-    'res',
-    'rev',
-    'sen',
-    'sens',
-    'sfc',
-    'sgt',
-    'sir',
-    'sr',
-    'supt',
-    'surg'
-    //miss
-    //misses
-  ];
+  // (not miss, misses)
+  var honorifics$1 = toList(`
+adj
+adm
+adv
+asst
+atty
+bldg
+brig
+capt
+cmdr
+comdr
+cpl
+det
+dr
+esq
+gen
+gov
+hon
+jr
+llb
+lt
+maj
+messrs
+mlle
+mme
+mr
+mrs
+ms
+mstr
+phd
+prof
+pvt
+rep
+reps
+res
+rev
+sen
+sens
+sfc
+sgt
+sir
+sr
+supt
+surg
+`);
 
-  var months = ['jan', 'feb', 'mar', 'apr', 'jun', 'jul', 'aug', 'sep', 'sept', 'oct', 'nov', 'dec'];
+  var months = toList(`
+jan
+feb
+mar
+apr
+jun
+jul
+aug
+sep
+sept
+oct
+nov
+dec
+`);
 
-  var nouns$2 = [
-    'ad',
-    'al',
-    'arc',
-    'ba',
-    'bl',
-    'ca',
-    'cca',
-    'col',
-    'corp',
-    'ft',
-    'fy',
-    'ie',
-    'lit',
-    'ma',
-    'md',
-    'pd',
-    'tce',
-  ];
+  var nouns$3 = toList(`
+ad
+al
+arc
+ba
+bl
+ca
+cca
+col
+corp
+ft
+fy
+ie
+lit
+ma
+md
+pd
+tce
+`);
 
-  var organizations = ['dept', 'univ', 'assn', 'bros', 'inc', 'ltd', 'co'];
+  var organizations = toList(`
+dept
+univ
+assn
+bros
+inc
+ltd
+co
+`);
 
-  var places = [
-    'rd',
-    'st',
-    'dist',
-    'mt',
-    'ave',
-    'blvd',
-    'cl',
-    // 'ct',
-    'cres',
-    'hwy',
-    //states
-    'ariz',
-    'cal',
-    'calif',
-    'colo',
-    'conn',
-    'fla',
-    'fl',
-    'ga',
-    'ida',
-    'ia',
-    'kan',
-    'kans',
+  // streets, then states/provinces (not ct)
+  var places = toList(`
+rd
+st
+dist
+mt
+ave
+blvd
+cl
+cres
+hwy
+ariz
+cal
+calif
+colo
+conn
+fla
+fl
+ga
+ida
+ia
+kan
+kans
+minn
+neb
+nebr
+okla
+penna
+penn
+pa
+dak
+tenn
+tex
+ut
+vt
+va
+wis
+wisc
+wy
+wyo
+usafa
+alta
+ont
+que
+sask
+`);
 
-    'minn',
-    'neb',
-    'nebr',
-    'okla',
-    'penna',
-    'penn',
-    'pa',
-    'dak',
-    'tenn',
-    'tex',
-    'ut',
-    'vt',
-    'va',
-    'wis',
-    'wisc',
-    'wy',
-    'wyo',
-    'usafa',
-    'alta',
-    'ont',
-    'que',
-    'sask',
-  ];
-
-  // units that are abbreviations too
-  var units = [
-    'dl',
-    'ml',
-    'gal',
-    // 'ft', //ambiguous
-    'qt',
-    'pt',
-    'tbl',
-    'tsp',
-    'tbsp',
-    'km',
-    'dm', //decimeter
-    'cm',
-    'mm',
-    'mi',
-    'td',
-    'hr', //hour
-    'hrs', //hour
-    'kg',
-    'hg',
-    'dg', //decigram
-    'cg', //centigram
-    'mg', //milligram
-    'µg', //microgram
-    'lb', //pound
-    'oz', //ounce
-    'sq ft',
-    'hz', //hertz
-    'mps', //meters per second
-    'mph',
-    'kmph', //kilometers per hour
-    'kb', //kilobyte
-    'mb', //megabyte
-    // 'gb', //ambig
-    'tb', //terabyte
-    'lx', //lux
-    'lm', //lumen
-    // 'pa', //ambig
-    'fl oz', //
-    'yb',
-  ];
+  // units that are abbreviations too (not ft, gb, pa - ambiguous)
+  // dm=decimeter, hr/hrs=hour, dg/cg/mg/µg=grams, lb=pound, oz=ounce, hz=hertz,
+  // mps=meters per second, kmph=kilometers per hour, kb/mb/tb/yb=bytes, lx=lux, lm=lumen
+  var units = toList(`
+dl
+ml
+gal
+qt
+pt
+tbl
+tsp
+tbsp
+km
+dm
+cm
+mm
+mi
+td
+hr
+hrs
+kg
+hg
+dg
+cg
+mg
+µg
+lb
+oz
+sq ft
+hz
+mps
+mph
+kmph
+kb
+mb
+tb
+lx
+lm
+fl oz
+yb
+`);
 
   // add our abbreviation list to our lexicon
-  const list = [
-    [misc$1],
+  const list$1 = [
+    [misc$3],
     [units, 'Unit'],
-    [nouns$2, 'Noun'],
-    [honorifics, 'Honorific'],
+    [nouns$3, 'Noun'],
+    [honorifics$1, 'Honorific'],
     [months, 'Month'],
     [organizations, 'Organization'],
     [places, 'Place'],
   ];
   // create key-val for sentence-tokenizer
-  const abbreviations = {};
+  const abbreviations$1 = {};
   // add them to a future lexicon
   const lexicon$2 = {};
 
-  list.forEach(a => {
+  list$1.forEach(a => {
     a[0].forEach(w => {
       // sentence abbrevs
-      abbreviations[w] = true;
+      abbreviations$1[w] = true;
       // future-lexicon
       lexicon$2[w] = 'Abbreviation';
       if (a[1] !== undefined) {
@@ -8635,64 +8558,49 @@
   });
 
   // dashed prefixes that are not independent words
-  //  'mid-century', 'pre-history'
-  var prefixes = [
-    'anti',
-    'bi',
-    'co',
-    'contra',
-    'de',
-    'extra',
-    'infra',
-    'inter',
-    'intra',
-    'macro',
-    'micro',
-    'mis',
-    'mono',
-    'multi',
-    'peri',
-    'pre',
-    'pro',
-    'proto',
-    'pseudo',
-    're',
-    'sub',
-    'supra',
-    'trans',
-    'tri',
-    'un',
-    'out', //out-lived
-    'ex',//ex-wife
-
-    // 'counter',
-    // 'mid',
-    // 'out',
-    // 'non',
-    // 'over',
-    // 'post',
-    // 'semi',
-    // 'super', //'super-cool'
-    // 'ultra', //'ulta-cool'
-    // 'under',
-    // 'whole',
-  ].reduce((h, str) => {
-    h[str] = true;
-    return h
-  }, {});
+  //  'mid-century', 'pre-history', 'out-lived', 'ex-wife'
+  // (not counter, mid, non, over, post, semi, super, ultra, under, whole)
+  var prefixes = toHash(toList(`
+anti
+bi
+co
+contra
+de
+extra
+infra
+inter
+intra
+macro
+micro
+mis
+mono
+multi
+peri
+pre
+pro
+proto
+pseudo
+re
+sub
+supra
+trans
+tri
+un
+out
+ex
+`));
 
   // dashed suffixes that are not independent words
-  //  'flower-like', 'president-elect'
-  var suffixes$1 = {
-    'like': true,
-    'ish': true,
-    'less': true,
-    'able': true,
-    'elect': true,
-    'type': true,
-    'designate': true,
-    // 'fold':true,
-  };
+  //  'flower-like', 'president-elect'  (not fold)
+  var suffixes$1 = toHash(toList(`
+like
+ish
+less
+able
+elect
+type
+designate
+`));
 
   //a hugely-ignorant, and widely subjective transliteration of latin, cryllic, greek unicode characters to english ascii.
   //approximate visual (not semantic or phonetic) relationship between unicode and ascii characters
@@ -8746,49 +8654,22 @@
 
   // https://util.unicode.org/UnicodeJsps/list-unicodeset.jsp?a=%5Cp%7Bpunctuation%7D
 
-  // punctuation to keep at start of word
-  const prePunctuation = {
-    '#': true, //#hastag
-    '@': true, //@atmention
-    '_': true,//underscore
-    '°': true,
-    // '+': true,//+4
-    // '\\-',//-4  (escape)
-    // '.',//.4
-    // zero-width chars
-    '\u200B': true,
-    '\u200C': true,
-    '\u200D': true,
-    '\uFEFF': true
-  };
+  // zero-width chars
+  const zeroWidth = '\u200B\u200C\u200D\uFEFF';
 
-  // punctuation to keep at end of word
-  const postPunctuation = {
-    '%': true,//88%
-    '_': true,//underscore
-    '°': true,//degrees, italian ordinal
-    // '\'',// sometimes
-    // zero-width chars
-    '\u200B': true,
-    '\u200C': true,
-    '\u200D': true,
-    '\uFEFF': true
-  };
+  // punctuation to keep at start of word - #hastag, @atmention, underscore
+  // (not +4, -4, .4)
+  const prePunctuation = toHash(('#@_°' + zeroWidth).split(''));
 
-  const emoticons = {
-    '<3': true,
-    '</3': true,
-    '<\\3': true,
-    ':^P': true,
-    ':^p': true,
-    ':^O': true,
-    ':^3': true,
-  };
+  // punctuation to keep at end of word - 88%, underscore, degrees/italian ordinal
+  const postPunctuation = toHash(('%_°' + zeroWidth).split(''));
+
+  const emoticons = toHash('<3 </3 <\\3 :^P :^p :^O :^3'.split(' '));
 
   var model$3 = {
     one: {
-      aliases,
-      abbreviations,
+      aliases: aliases$1,
+      abbreviations: abbreviations$1,
       prefixes,
       suffixes: suffixes$1,
       prePunctuation,
@@ -8799,7 +8680,7 @@
     },
   };
 
-  const hasSlash = /\//;
+  const hasSlash$1 = /\//;
   const hasDomain = /[a-z]\.[a-z]/i;
   const isMath = /[0-9]/;
   // const hasSlash = /[a-z\u00C0-\u00FF] ?\/ ?[a-z\u00C0-\u00FF]/
@@ -8814,8 +8695,8 @@
       term.alias.push(aliases[str]);
     }
     // support slashes as aliases
-    if (hasSlash.test(str) && !hasDomain.test(str) && !isMath.test(str)) {
-      const arr = str.split(hasSlash);
+    if (hasSlash$1.test(str) && !hasDomain.test(str) && !isMath.test(str)) {
+      const arr = str.split(hasSlash$1);
       // don't split urls and things
       if (arr.length <= 3) {
         arr.forEach(word => {
@@ -8836,7 +8717,7 @@
     return term
   };
 
-  const hasDash = /^\p{Letter}+-\p{Letter}+$/u;
+  const hasDash$1 = /^\p{Letter}+-\p{Letter}+$/u;
   // 'machine' is a normalized form that looses human-readability
   const doMachine = function (term) {
     let str = term.implicit || term.normal || term.text;
@@ -8846,7 +8727,7 @@
     //lookin'->looking (make it easier for conjugation)
     str = str.replace(/([aeiou][ktrp])in'$/, '$1ing');
     //turn re-enactment to reenactment
-    if (hasDash.test(str)) {
+    if (hasDash$1.test(str)) {
       str = str.replace(/-/g, '');
     }
     //#tags, @mentions
@@ -8860,86 +8741,53 @@
   const freq = function (view) {
     const docs = view.docs;
     const counts = Object.create(null);
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        const term = docs[i][t];
-        const word = term.machine || term.normal;
-        counts[word] ??= 0;
-        counts[word] += 1;
-      }
-    }
+    eachTerm(docs, term => {
+      const word = term.machine || term.normal;
+      counts[word] ??= 0;
+      counts[word] += 1;
+    });
     // add counts on each term
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        const term = docs[i][t];
-        const word = term.machine || term.normal;
-        term.freq = counts[word];
-      }
-    }
+    eachTerm(docs, term => {
+      term.freq = counts[term.machine || term.normal];
+    });
   };
 
   // get all character startings in doc
   const offset = function (view) {
     let elapsed = 0;
     let index = 0;
-    const docs = view.document; //start from the actual-top
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        const term = docs[i][t];
-        term.offset = {
-          index: index,
-          start: elapsed + term.pre.length,
-          length: term.text.length,
-        };
-        elapsed += term.pre.length + term.text.length + term.post.length;
-        index += 1;
-      }
-    }
+    //start from the actual-top
+    eachTerm(view.document, term => {
+      term.offset = {
+        index: index,
+        start: elapsed + term.pre.length,
+        length: term.text.length,
+      };
+      elapsed += term.pre.length + term.text.length + term.post.length;
+      index += 1;
+    });
   };
 
   // cheat- add the document's pointer to the terms
   const index = function (view) {
-    // console.log('reindex')
-    const document = view.document;
-    for (let n = 0; n < document.length; n += 1) {
-      for (let i = 0; i < document[n].length; i += 1) {
-        document[n][i].index = [n, i];
-      }
-    }
-    // let ptrs = b.fullPointer
-    // console.log(ptrs)
-    // for (let i = 0; i < docs.length; i += 1) {
-    //   const [n, start] = ptrs[i]
-    //   for (let t = 0; t < docs[i].length; t += 1) {
-    //     let term = docs[i][t]
-    //     term.index = [n, start + t]
-    //   }
-    // }
+    eachTerm(view.document, (term, terms, t, n) => {
+      term.index = [n, t];
+    });
   };
 
   const wordCount = function (view) {
     let n = 0;
-    const docs = view.docs;
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        if (docs[i][t].normal === '') {
-          continue //skip implicit words
-        }
+    eachTerm(view.docs, term => {
+      //skip implicit words
+      if (term.normal !== '') {
         n += 1;
-        docs[i][t].wordCount = n;
+        term.wordCount = n;
       }
-    }
+    });
   };
 
   // cheat-method for a quick loop
-  const termLoop = function (view, fn) {
-    const docs = view.docs;
-    for (let i = 0; i < docs.length; i += 1) {
-      for (let t = 0; t < docs[i].length; t += 1) {
-        fn(docs[i][t], view.world);
-      }
-    }
-  };
+  const termLoop = (view, fn) => eachTerm(view.docs, term => fn(term, view.world));
 
   const methods$2 = {
     alias: (view) => termLoop(view, addAliases),
@@ -9013,7 +8861,7 @@
     return this
   };
 
-  const api$4 = function (View) {
+  const api$c = function (View) {
     View.prototype.autoFill = autoFill;
   };
 
@@ -9035,11 +8883,11 @@
           continue
         }
         // does it already exist?
-        if (Object.hasOwn(existing, prefix) === true) {
+        if (Object.hasOwn(existing, prefix)) {
           collisions.push(prefix);
           continue
         }
-        if (Object.hasOwn(index, prefix) === true) {
+        if (Object.hasOwn(index, prefix)) {
           collisions.push(prefix);
           continue
         }
@@ -9055,19 +8903,15 @@
     return index
   };
 
-  const isObject = val => {
-    return Object.prototype.toString.call(val) === '[object Object]'
-  };
-
-  const defaults = {
+  const defaults$2 = {
     safe: true,
     min: 3,
   };
 
   const prepare = function (words = [], opts = {}) {
     const model = this.model();
-    opts = { ...defaults, ...opts };
-    if (isObject(words)) {
+    opts = { ...defaults$2, ...opts };
+    if (isObject$1(words)) {
       Object.assign(model.one.lexicon, words);
       words = Object.keys(words);
     }
@@ -9095,7 +8939,7 @@
   };
   var typeahead = {
     model: model$2,
-    api: api$4,
+    api: api$c,
     lib,
     compute,
     hooks: ['typeahead']
@@ -9107,42 +8951,1661 @@
   nlp.extend(match); //10kb
   nlp.extend(pointers); //2kb
   nlp.extend(tag); //2kb
-  nlp.plugin(plugin); //~6kb
+  nlp.plugin(plugin$1); //~6kb
   nlp.extend(tokenize); //7kb
   nlp.extend(freeze); //
-  nlp.plugin(cache$1); //~1kb
-  nlp.extend(lookup); //7kb
+  nlp.plugin(cache$3); //~1kb
+  nlp.extend(lookup$1); //7kb
   nlp.extend(typeahead); //1kb
   nlp.extend(lexicon$3); //1kb
   nlp.extend(sweep); //1kb
 
+  const getWords = function (net) {
+    return Object.keys(net.hooks).filter(w => !w.startsWith('#') && !w.startsWith('%'))
+  };
+
+  const maybeMatch = function (doc, net) {
+    // must have *atleast* one of these words
+    const words = getWords(net);
+    if (words.length === 0) {
+      return doc
+    }
+    if (!doc._cache) {
+      doc.cache();
+    }
+    const cache = doc._cache;
+    // return sentences that have one of our needed words
+    return doc.filter((_m, i) => {
+      return words.some(str => cache[i].has(str))
+    })
+  };
+
+  // tokenize first, then only tag sentences required
+  const lazy = function (input, reg) {
+    let net = reg;
+    if (typeof reg === 'string') {
+      net = this.buildNet([{ match: reg }]);
+    }
+    const doc = this.tokenize(input);
+    const m = maybeMatch(doc, net);
+    if (m.found) {
+      m.compute(['index', 'tagger']);
+      return m.match(reg)
+    }
+    return doc.none()
+  };
+
+  var lazy$1 = {
+    lib: {
+      lazy,
+    },
+  };
+
+  // Preferred alias identifiers holding canonical tag names.
+  // NN is the umbrella noun tag; Sing is specifically singular.
+  const NN = 'Noun';
+  const Sing = 'Singular';
+  const Plur = 'Plural';
+  const Prop = 'ProperNoun';
+  const Pron = 'Pronoun';
+
+  const Adj = 'Adjective';
+  const Comp = 'Comparative';
+  const Adv = 'Adverb';
+  const Det = 'Determiner';
+
+  const Vb = 'Verb';
+  const Inf = 'Infinitive';
+  const Past = 'PastTense';
+  const Ger = 'Gerund';
+  const Pres = 'PresentTense';
+  const Fut = 'FutureTense';
+
+  const Cop = 'Copula';
+  const Phrasal = 'PhrasalVerb';
+  const Conj = 'Conjunction';
+  const Prep = 'Preposition';
+  const Expr = 'Expression';
+  const QW = 'QuestionWord';
+
+  const Pers = 'Person';
+  const Place = 'Place';
+  const Org = 'Organization';
+  const First = 'FirstName';
+  const Last = 'LastName';
+  const MaleName = 'MaleName';
+  const FemaleName = 'FemaleName';
+  const Uncountable = 'Uncountable';
+  const SportsTeam = 'SportsTeam';
+  const Country = 'Country';
+  const City = 'City';
+  const Region = 'Region';
+
+  const Val = 'Value';
+  const Card = 'Cardinal';
+  const Ord = 'Ordinal';
+  const TxtNum = 'TextValue';
+  const Numeric = 'NumericValue';
+  const RomanNumeral = 'RomanNumeral';
+  const Frac = 'Fraction';
+
+  const Date = 'Date';
+  const WeekDay = 'WeekDay';
+  const Year = 'Year';
+  const FinancialQuarter = 'FinancialQuarter';
+  const Season = 'Season';
+  const Time = 'Time';
+  const Timezone = 'Timezone';
+
+  const Connector = 'Connector';
+  const Abbr = 'Abbreviation';
+  const Acronym = 'Acronym';
+  const HashTag = 'HashTag';
+  const AtMention = 'AtMention';
+
+  const Emoji = 'Emoji';
+  const Emoticon = 'Emoticon';
+  const SlashedTerm = 'SlashedTerm';
+  const Email = 'Email';
+  const PhoneNumber = 'PhoneNumber';
+  const Url = 'Url';
+
+  const entity = [Pers, Place, Org];
+
+  var nouns$2 = {
+    Noun: {
+      aliases: [null, 'NN'],
+      not: [Vb, Adj, Adv, Val, Det],
+    },
+    Singular: {
+      aliases: [null, 'Sing', 'SG', 'NN1'],
+      is: NN,
+      not: [Plur, Uncountable],
+    },
+    // 'Canada'
+    ProperNoun: {
+      aliases: ['Prop', 'NNP', 'PROPN', 'NP0'],
+      is: NN,
+    },
+    Person: {
+      aliases: [null, 'Pers'],
+      is: Sing,
+      also: [Prop],
+      not: [Place, Org, Date],
+    },
+    FirstName: {
+      aliases: [null, 'First'],
+      is: Pers,
+    },
+    MaleName: {
+      is: First,
+      not: [FemaleName, Last],
+    },
+    FemaleName: {
+      is: First,
+      not: [MaleName, Last],
+    },
+    LastName: {
+      aliases: [null, 'Last'],
+      is: Pers,
+      not: [First],
+    },
+    // 'dr.'
+    Honorific: {
+      aliases: ['Hon'],
+      is: Pers,
+      not: [First, Last, Val],
+    },
+    Place: {
+      is: Sing,
+      not: [Pers, Org],
+    },
+    Country: {
+      is: Place,
+      also: [Prop],
+      not: [City],
+    },
+    City: {
+      is: Place,
+      also: [Prop],
+      not: [Country],
+    },
+    // 'california'
+    Region: {
+      is: Place,
+      also: [Prop],
+    },
+    Address: {
+      aliases: ['Addr'],
+      // is: 'Place',
+    },
+    Organization: {
+      aliases: ['Org'],
+      is: Prop,
+      not: [Pers, Place],
+    },
+    SportsTeam: {
+      aliases: [null, 'Team'],
+      is: Org,
+    },
+    School: {
+      is: Org,
+    },
+    Company: {
+      is: Org,
+    },
+    Plural: {
+      aliases: [null, 'Plur', 'NNS', 'PL', 'NN2'],
+      is: NN,
+      not: [Sing, Uncountable],
+    },
+    // 'gravity'
+    Uncountable: {
+      is: NN,
+    },
+    // 'it'
+    Pronoun: {
+      aliases: [null, 'Pron', 'PRP', 'PRON'],
+      is: NN,
+      not: entity,
+    },
+    // 'swimmer'
+    Actor: {
+      is: NN,
+      not: [Place, Org],
+    },
+    // walking
+    Activity: {
+      is: NN,
+      not: [Pers, Place],
+    },
+    // kilometres
+    Unit: {
+      is: NN,
+      not: entity,
+    },
+    // canadian
+    Demonym: {
+      aliases: [null, 'Dem'],
+      is: NN,
+      also: [Prop],
+      not: entity,
+    },
+    // [spencer's] hat
+    Possessive: {
+      aliases: ['Poss'],
+      is: NN,
+    },
+    // 'yourself'
+    Reflexive: {
+      aliases: [null, 'Refl'],
+      is: Pron,
+    },
+  };
+
+  var verbs$2 = {
+    Verb: {
+      aliases: ['Vb', 'V', 'VB'],
+      not: [NN, Adj, Adv, Val, Expr],
+    },
+    // 'he [walks]'
+    PresentTense: {
+      aliases: ['Pres', 'PRS'],
+      is: Vb,
+      not: [Past, Fut],
+    },
+    // 'will [walk]'
+    Infinitive: {
+      aliases: ['Inf', 'VVI'],
+      is: Pres,
+      not: [Ger],
+    },
+    // '[walk] now!'
+    Imperative: {
+      aliases: ['Imp'],
+      is: Vb,
+      not: [Past, Ger, Cop],
+    },
+    // walking
+    Gerund: {
+      aliases: ['Ger', 'VBG'],
+      is: Pres,
+      not: [Cop],
+    },
+    // walked
+    PastTense: {
+      aliases: ['Past', 'VBD', 'PST'],
+      is: Vb,
+      not: [Pres, Ger, Fut],
+    },
+    // will walk
+    FutureTense: {
+      aliases: ['Fut'],
+      is: Vb,
+      not: [Pres, Past],
+    },
+    // is/was
+    Copula: {
+      aliases: [null, 'Cop'],
+      is: Vb,
+    },
+    // '[could] walk'
+    Modal: {
+      aliases: [null, 'Mod', 'MD'],
+      is: Vb,
+      not: [Inf],
+    },
+    // 'awaken'
+    Participle: {
+      aliases: [null, 'VBN'],
+      is: Past,
+    },
+    // '[will have had] walked'
+    Auxiliary: {
+      aliases: ['Aux'],
+      is: Vb,
+      not: [Past, Pres, Ger, Conj],
+    },
+    // 'walk out'
+    PhrasalVerb: {
+      aliases: ['Phrasal', 'PhrV'],
+      is: Vb,
+    },
+    // 'walk [out]'
+    Particle: {
+      aliases: [null, 'RP'],
+      is: Phrasal,
+      not: [Past, Pres, Cop, Ger],
+    },
+    // 'walked by'
+    Passive: {
+      aliases: [null, 'Pass'],
+      is: Vb,
+    },
+  };
+
+  // Written format is independent of quantity types such as Fraction or Money.
+  var values$1 = {
+    Value: {
+      aliases: ['Val', 'Num'],
+      not: [Vb, Adj, Adv],
+    },
+    Ordinal: {
+      aliases: [null, 'Ord'],
+      is: Val,
+      not: [Card],
+    },
+    Cardinal: {
+      aliases: [null, 'Card', 'CD'],
+      is: Val,
+      not: [Ord],
+    },
+    Fraction: {
+      aliases: [null, 'Frac'],
+      is: Val,
+      not: [NN],
+    },
+    Multiple: {
+      aliases: [null, 'Mult'],
+      is: TxtNum,
+    },
+    RomanNumeral: {
+      aliases: [null, 'RomNum'],
+      is: Card,
+    },
+    TextValue: {
+      aliases: [null, 'TxtNum'],
+      is: Val,
+      not: [Numeric, RomanNumeral],
+    },
+    NumericValue: {
+      aliases: ['Numeric'],
+      is: Val,
+      not: [RomanNumeral],
+    },
+    Money: {
+      is: Card,
+    },
+    Percent: {
+      aliases: [null, 'Perc', 'Pct'],
+      is: Val,
+    },
+  };
+
+  // Calendar/clock components are distinct. Holiday and Duration describe spans
+  // that can overlap components or one another (for example, 'Christmas Day').
+  // Each exclusion pair is declared once; the tag compiler supplies reciprocity.
+  var dates$2 = {
+    Date: {
+      not: [Vb, Adv, Adj],
+    },
+    Month: {
+      is: Date,
+      also: [NN],
+      not: [WeekDay, Year, FinancialQuarter, Season, Time, Timezone],
+    },
+    WeekDay: {
+      is: Date,
+      also: [NN],
+      not: [Year, FinancialQuarter, Season, Time, Timezone],
+    },
+    Year: {
+      is: Date,
+      not: [RomanNumeral, FinancialQuarter, Season, Time, Timezone],
+    },
+    FinancialQuarter: {
+      is: Date,
+      aliases: [null, 'Quarter'],
+      not: [Frac, Season, Time, Timezone],
+    },
+    // 'easter'
+    Holiday: {
+      is: Date,
+      also: [NN],
+    },
+    // 'summer'
+    Season: {
+      is: Date,
+      not: [Time, Timezone],
+    },
+    Timezone: {
+      is: Date,
+      aliases: [null, 'Tz'],
+      also: [NN],
+      not: [Prop],
+    },
+    Time: {
+      is: Date,
+      not: [AtMention, Timezone],
+    },
+    // 'months'
+    Duration: {
+      aliases: [null, 'Dur'],
+      is: Date,
+      also: [NN],
+    },
+  };
+
+  const anything = [NN, Vb, Adj, Adv, Val, QW];
+
+  var misc$2 = {
+    Adjective: {
+      aliases: ['Adj', 'JJ', 'ADJ', 'AJ0'],
+      not: [NN, Vb, Adv, Val],
+    },
+    Comparable: {
+      is: Adj,
+    },
+    Comparative: {
+      aliases: [null, 'Comp', 'JJR', 'AJC'],
+      is: Adj,
+    },
+    Superlative: {
+      aliases: [null, 'Sup', 'JJS', 'AJS'],
+      is: Adj,
+      not: [Comp],
+    },
+    NumberRange: {
+      aliases: [null, 'NumRange'],
+    },
+    Adverb: {
+      aliases: ['Adv', 'RB', 'ADV'],
+      not: [NN, Vb, Adj, Val],
+    },
+
+    Determiner: {
+      aliases: ['Det', 'DT', 'DET'],
+      not: [NN, Vb, Adj, Adv, QW, Conj], //allow 'a' to be a Determiner/Value
+    },
+    Connector: {
+      not: [NN, Vb, Adj, Adv, QW, Det],
+    },
+    Conjunction: {
+      aliases: ['Conj', 'CC'],
+      is: Connector,
+      not: anything.concat([Prep]),
+    },
+    Preposition: {
+      aliases: ['Prep', 'IN', 'ADP'],
+      is: Connector,
+      not: [NN, Vb, Adj, Adv, QW, Det, Conj],
+    },
+    QuestionWord: {
+      aliases: [null, 'QW'],
+      not: [Det],
+    },
+    Currency: {
+      is: NN,
+    },
+    Expression: {
+      aliases: ['Expr'],
+      not: [NN, Adj, Vb, Adv],
+    },
+    Abbreviation: {
+      aliases: ['Abbr'],
+    },
+    Url: {
+      aliases: [null, 'URL'],
+      not: [HashTag, Vb, Adj, Val, SlashedTerm, Email, PhoneNumber, AtMention, Emoji, Emoticon],
+    },
+    PhoneNumber: {
+      not: [HashTag, Vb, Adj, Val, AtMention, Emoji, Emoticon],
+    },
+    HashTag: {},
+    AtMention: {
+      is: NN,
+      not: [HashTag, Emoji, Emoticon],
+    },
+    Emoji: {
+      not: [HashTag, Vb, Adj, Val, Emoticon],
+    },
+    Emoticon: {
+      not: [HashTag, Vb, Adj, Val, SlashedTerm],
+    },
+    SlashedTerm: {
+      not: [Emoticon, Url, Val]
+    },
+    Email: {
+      not: [HashTag, Vb, Adj, Val, PhoneNumber, AtMention, Emoji, Emoticon],
+    },
+    Acronym: {
+      not: [RomanNumeral, Pron, Date],
+    },
+    Negative: {
+      aliases: [null, 'Neg'],
+      not: [NN, Adj, Val, Expr],
+    },
+    Condition: {
+      is: Connector,
+      aliases: [null, 'Cond'],
+      not: [Vb, Adj, NN, Val],
+    },
+    // existential 'there'
+    There: {
+      aliases: [null, 'EX'],
+      not: [Vb, Adj, NN, Val, Conj, Prep],
+    },
+    // 'co-wrote'
+    Prefix: {
+      not: [Abbr, Acronym, Prop],
+    },
+    // hard-nosed, bone-headed
+    Hyphenated: {},
+  };
+
+  const allTags = { ...nouns$2, ...verbs$2, ...values$1, ...dates$2, ...misc$2 };
+
+  // Some finders retain the caller's document; others use the selected view's.
+  const select = (View, find, originalDocument = false) => function (n) {
+    const matches = typeof find === 'string' ? this.match(find) : find(this);
+    const selected = matches.getNth(n);
+    return new View(originalDocument ? this.document : selected.document, selected.pointer)
+  };
+
+  // name the View subclass, and have .update() return it, sharing the match cache
+  const keepClass = (Cls, name) => {
+    Cls.prototype.viewType = name;
+    Cls.prototype.update = function (pointer) {
+      const m = new this.constructor(this.document, pointer);
+      m._cache = this._cache;
+      m.world = this.world;
+      return m
+    };
+  };
+
+  // the json of each match, plus a parsed form under one key
+  const jsonWith = (view, n, key, fn) => {
+    const opts = typeof n === 'object' ? n : {};
+    return view.getNth(n).map(p => {
+      const json = p.toView().json(opts)[0];
+      json[key] = fn(p);
+      return json
+    }, [])
+  };
+
+  const find$5 = function (doc) {
+    let m = doc.splitAfter('@hasComma');
+    m = m.match('#Hon+? #Pers+');
+    // Spencer's King - but keep 'John Smith's' together
+    const poss = m.match('#Poss+').notIf('(his|her)'); //her majesty ...
+    m = m.splitAfter(poss);
+    return m
+  };
+
+  const parse$2 = function (m) {
+    const res = {};
+    res.firstName = m.match('#First+');
+    res.lastName = m.match('#Last+');
+    res.honorific = m.match('#Hon+');
+
+    const last = res.lastName;
+    const first = res.firstName;
+    if (!first.found || !last.found) {
+      // let p = m.clone()
+      // assume 'Mr Springer', or 'Vice President Springer' is a last-name
+      if (!first.found && !last.found && m.has('^#Hon #Hon? .$')) {
+        res.lastName = m.match('.$');
+        return res
+      }
+    }
+    return res
+  };
+
+  // gendered pronouns
+  const she = '(she|her|hers)';
+
+  /*
+    Important notice - 
+    this method makes many assumptions about gender-identity, in-order to assign grammatical gender.
+    it should not be used for any other purposes, other than resolving pronouns in english
+  */
+  const m$4 = 'male';
+  const f$2 = 'female';
+
+  // known gendered honorifics
+  const honorifics = {
+    mr: m$4,
+    mrs: f$2,
+    miss: f$2,
+    madam: f$2,
+
+    // british stuff
+    king: m$4,
+    queen: f$2,
+    duke: m$4,
+    duchess: f$2,
+    baron: m$4,
+    baroness: f$2,
+    count: m$4,
+    countess: f$2,
+    prince: m$4,
+    princess: f$2,
+    sire: m$4,
+    dame: f$2,
+    lady: f$2,
+
+    ayatullah: m$4, //i think?
+
+    congressman: m$4,
+    congresswoman: f$2,
+    'first lady': f$2,
+
+    // marked as non-binary
+    mx: null,
+  };
+
+  const predictGender = function (parsed, person) {
+    const { firstName, honorific } = parsed;
+    // use first-name as signal-signal
+    if (firstName.has('#FemaleName')) {
+      return f$2
+    }
+    if (firstName.has('#MaleName')) {
+      return m$4
+    }
+    // use honorics as gender-signal
+    if (honorific.found) {
+      let hon = honorific.text('normal');
+      hon = hon.replace(/\./g, ''); //clean it up a bit
+      if (Object.hasOwn(honorifics, hon)) {
+        return honorifics[hon]
+      }
+      // her excelency
+      if (/^her /.test(hon)) {
+        return f$2
+      }
+      if (/^his /.test(hon)) {
+        return m$4
+      }
+    }
+    // offer used-pronouns as a signal
+    const after = person.after();
+    if (!after.has('#Pers') && after.has('#Pron')) {
+      const pro = after.match('#Pron');
+      // manual use of gender-neutral
+      if (pro.has('(they|their)')) {
+        return null
+      }
+      const hasMasc = pro.has('(he|his)');
+      const hasFem = pro.has(she);
+      if (hasMasc && !hasFem) {
+        return m$4
+      }
+      if (hasFem && !hasMasc) {
+        return f$2
+      }
+    }
+    return null
+  };
+
+  const addMethod = function (View) {
+    /**
+     *
+     */
+    class People extends View {
+      parse(n) {
+        return this.getNth(n).map(parse$2, [])
+      }
+      json(n) {
+        return jsonWith(this, n, 'person', p => {
+          // read the names from a copy, without its possessive - "Biden's" → 'biden'
+          const tmp = p.clone();
+          tmp.possessives().strip();
+          const parsed = parse$2(tmp);
+          return {
+            firstName: parsed.firstName.text('normal'),
+            lastName: parsed.lastName.text('normal'),
+            honorific: parsed.honorific.text('normal'),
+            presumed_gender: predictGender(parsed, p),
+          }
+        })
+      }
+      // used for co-reference resolution only
+      presumedMale() {
+        return this.filter(m => {
+          return m.has('(#MaleName|mr|mister|sr|jr|king|pope|prince|sir)')//todo configure these in .world
+        })
+      }
+      presumedFemale() {
+        return this.filter(m => {
+          return m.has('(#FemaleName|mrs|miss|queen|princess|madam)')
+        })
+      }
+    }
+    keepClass(People, 'People');
+
+    View.prototype.people = select(People, find$5, true);
+  };
+
+  const find$4 = function (doc) {
+    let m = doc.match('(#Place|#Address)+');
+
+    // split all commas except for 'paris, france'
+    let splits = m.match('@hasComma');
+    splits = splits.filter(c => {
+      // split 'europe, china'
+      if (c.has('(asia|africa|europe|america)$')) {
+        return true
+      }
+      // don't split 'paris, france'
+      if (c.has('(#City|#Region|#Prop)$') && c.after('^(#Country|#Region)').found) {
+        return false
+      }
+      return true
+    });
+    m = m.splitAfter(splits);
+    return m
+  };
+
+  //combine them with .topics() method
+  const find$3 = function (n) {
+    // builds without the chunker have no .clauses()
+    const r = this.clauses ? this.clauses() : this;
+    // Find entities and acronyms without duplicating acronyms inside entities.
+    let m = r.people();
+    m = m.concat(r.places());
+    m = m.concat(r.organizations());
+    m = m.concat(r.match('#Acronym').ifNo(m));
+    m = m.not('(someone|man|woman|mother|brother|sister|father)');
+    //return them to normal ordering
+    m = m.sort('seq');
+    // m = m.unique()
+    m = m.getNth(n);
+    return m
+  };
+
+  const api$b = function (View) {
+    View.prototype.topics = find$3;
+  };
+
+  const api$a = function (View) {
+    addMethod(View);
+
+    View.prototype.places = function (n) {
+      const m = find$4(this);
+      return m.getNth(n)
+    };
+    View.prototype.organizations = function (n) {
+      const m = this.match('#Org+');
+      return m.getNth(n)
+    };
+    api$b(View);
+  };
+  var topics = { api: api$a };
+
+  // key order is the order they are redacted in
+  const defaults$1 = {
+    people: true,
+    places: true,
+    organizations: true,
+    emails: true,
+    money: true,
+    percentages: true,
+    fractions: true,
+    phoneNumbers: true,
+    atMentions: true,
+    acronyms: true,
+    urls: true,
+    // off by default
+    properNouns: false,
+    dates: false,
+    numbers: false,
+    pronouns: false,
+  };
+
+  // remove these specific tags when redacting, which may leak information
+  const hideTags = {
+    people: [MaleName, FemaleName, First, Last],
+    places: [City, 'State', Country, Region],
+    organizations: [SportsTeam, 'Company', 'School'],
+  };
+  hideTags.pronouns = [...hideTags.people, ...hideTags.places, ...hideTags.organizations];
+
+  // replace text with blockStr but keep tags
+  const redactMatch = function (m, blockStr, keep = true) {
+    m = m.notIf('#Redacted');
+    m.replaceWith(blockStr, keep);
+    m.tag('Redacted');
+    return m
+  };
+
+  const redact = function (opts = {}, blockStr = '██████████', keep = true) {
+    opts = { ...defaults$1, ...opts };
+    // each key is also the View method that finds them
+    Object.keys(defaults$1).forEach(k => {
+      // skip finders that this build or language does not have
+      if (opts[k] !== false && this[k]) {
+        const m = redactMatch(this[k](), blockStr, keep);
+        if (hideTags[k]) {
+          m.unTag(hideTags[k]);
+        }
+      }
+    });
+    return this
+  };
+
+  const plugin = {
+    model: {
+      one: {
+        tagSet: {
+          Redacted: true
+        }
+      }
+    },
+    api: function (View) {
+      View.prototype.redact = redact;
+    }
+  };
+
+  // remove a regex match from the text of each term
+  const stripper = reg => view => {
+    eachTerm(view.docs, term => {
+      term.text = term.text.replace(reg, '');
+      term.normal = term.normal.replace(reg, '');
+    });
+    return view
+  };
+
+  const strip$4 = stripper(/\./g);
+
+  const api$9 = function (View) {
+
+    class Acronyms extends View {
+      strip() {
+        return strip$4(this)
+      }
+      addPeriods() {
+        strip$4(this);
+        eachTerm(this.docs, term => {
+          // Reuse the sentence period so strip() still preserves punctuation.
+          const ending = term.post.startsWith('.') ? '' : '.';
+          term.text = term.text.split('').join('.') + ending;
+          term.normal = term.normal.split('').join('.') + ending;
+        });
+        return this
+      }
+    }
+    Acronyms.prototype.viewType = 'Acronyms';
+
+    View.prototype.acronyms = select(Acronyms, '#Acronym');
+  };
+
+  // select spans wrapped by paired punctuation held in term.pre / term.post
+  const findPairs = (hasOpen, findEnd) => doc => {
+    const ptrs = [];
+    doc.docs.forEach(terms => {
+      for (let i = 0; i < terms.length; i += 1) {
+        const term = terms[i];
+        if (term.pre && hasOpen.test(term.pre)) {
+          const end = findEnd(terms, i);
+          if (end !== null) {
+            const [n, start] = terms[i].index;
+            // i and end are relative to this view, but start is not
+            ptrs.push([n, start, start + end - i + 1, terms[i].id]);
+            i = end;
+          }
+        }
+      }
+    });
+    return doc.update(ptrs)
+  };
+
+  // remove the opening and closing punctuation from each span
+  const stripPairs = (hasOpen, hasClosed) => m => {
+    m.docs.forEach(terms => {
+      terms[0].pre = terms[0].pre.replace(hasOpen, '');
+      const last = terms[terms.length - 1];
+      last.post = last.post.replace(hasClosed, '');
+    });
+    return m
+  };
+
+  const hasOpen$1 = /\(/;
+  const hasClosed$1 = /\)/;
+
+  const findEnd$1 = function (terms, i) {
+    for (; i < terms.length; i += 1) {
+      if (terms[i].post && hasClosed$1.test(terms[i].post)) {
+        return i
+      }
+    }
+    return null
+  };
+
+  const find$2 = findPairs(hasOpen$1, findEnd$1);
+  const strip$3 = stripPairs(hasOpen$1, hasClosed$1);
+
+  const api$8 = function (View) {
+    class Parentheses extends View {
+      strip() {
+        return strip$3(this)
+      }
+    }
+    Parentheses.prototype.viewType = 'Parentheses';
+
+    View.prototype.parentheses = select(Parentheses, find$2);
+  };
+
+  const stripS = stripper(/['’]s$/);
+  const leadApostrophe = /^['’]/;
+
+  // spencer's, spencer’s - and the flanders', whose apostrophe is in .post
+  const strip$2 = function (view) {
+    stripS(view);
+    eachTerm(view.docs, t => {
+      if (t.text.endsWith('s') && leadApostrophe.test(t.post)) {
+        t.post = t.post.replace(leadApostrophe, '');
+      }
+    });
+    return view
+  };
+
+  // #Possessive is decided upstream, in steps - the list is in 2-two/contraction-two/compute/index.js
+  const find$1 = function (doc) {
+    let m = doc.match('#Poss+');
+    // expand it to include 'john smith's'
+    if (m.has('#Pers')) {
+      m = m.growLeft('#Pers+');
+    }
+    if (m.has('#Place')) {
+      m = m.growLeft('#Place+');
+    }
+    if (m.has('#Org')) {
+      m = m.growLeft('#Org+');
+    }
+    return m
+  };
+
+
+  const api$7 = function (View) {
+
+    class Possessives extends View {
+      strip() {
+        return strip$2(this)
+      }
+    }
+    Possessives.prototype.viewType = 'Possessives';
+
+    View.prototype.possessives = select(Possessives, find$1);
+  };
+
+  /* eslint-disable regexp/no-dupe-characters-character-class */
+
+  const pairs$1 = {
+    '\u0022': '\u0022', // 'StraightDoubleQuotes'
+    '\uFF02': '\uFF02', // 'StraightDoubleQuotesWide'
+    '\u0027': '\u0027', // 'StraightSingleQuotes'
+    '\u201C': '\u201D', // 'CommaDoubleQuotes'
+    '\u2018': '\u2019', // 'CommaSingleQuotes'
+    '\u201F': '\u201D', // 'CurlyDoubleQuotesReversed'
+    '\u201B': '\u2019', // 'CurlySingleQuotesReversed'
+    '\u201E': '\u201D', // 'LowCurlyDoubleQuotes'
+    '\u2E42': '\u201D', // 'LowCurlyDoubleQuotesReversed'
+    '\u201A': '\u2019', // 'LowCurlySingleQuotes'
+    '\u00AB': '\u00BB', // 'AngleDoubleQuotes' «, »
+    '\u2039': '\u203A', // 'AngleSingleQuotes'
+    // Prime 'non quotation'
+    '\u2035': '\u2032', // 'PrimeSingleQuotes'
+    '\u2036': '\u2033', // 'PrimeDoubleQuotes'
+    '\u2037': '\u2034', // 'PrimeTripleQuotes'
+    // Prime 'quotation' variation
+    '\u301D': '\u301E', // 'PrimeDoubleQuotes'
+    '\u0060': '\u00B4', // 'PrimeSingleQuotes'
+    '\u301F': '\u301E', // 'LowPrimeDoubleQuotesReversed'
+  };
+
+  const hasOpen = RegExp('[' + Object.keys(pairs$1).join('') + ']');
+  const hasClosed = RegExp('[' + Object.values(pairs$1).join('') + ']');
+
+  const findEnd = function (terms, i) {
+    const have = terms[i].pre.match(hasOpen)[0] || '';
+    if (!have || !pairs$1[have]) {
+      return null
+    }
+    const want = pairs$1[have];
+    for (; i < terms.length; i += 1) {
+      if (terms[i].post && terms[i].post.match(want)) {
+        return i
+      }
+    }
+    return null
+  };
+
+  const find = findPairs(hasOpen, findEnd);
+  const strip$1 = stripPairs(hasOpen, hasClosed);
+
+  const api$6 = function (View) {
+
+    class Quotations extends View {
+      text(fmt) {
+        if (!fmt || fmt === 'text') {
+          return super.text({ keepEndPunct: true })
+        }
+        if (typeof fmt === 'object') {
+          return super.text({ keepEndPunct: true, ...fmt })
+        }
+        return super.text(fmt)
+      }
+      strip() {
+        strip$1(this);
+      }
+    }
+    Quotations.prototype.viewType = 'Quotations';
+
+    View.prototype.quotations = select(Quotations, find);
+  };
+
+  /** return anything tagged as a phone number */
+  const phoneNumbers = function (n) {
+    let m = this.splitAfter('@hasComma');
+    m = m.match('#PhoneNumber+');
+    m = m.getNth(n);
+    return m
+  };
+
+  /** return anything tagged as an address */
+  const addresses = function (n) {
+    let m = this.match('#Address+');
+    m = m.getNth(n);
+    return m
+  };
+
+  // setup easy helper methods
+  const selections = [
+    ['hyphenated', '@hasHyphen .'],
+    ['hashTags', '#HashTag'],
+    ['emails', '#Email'],
+    ['emoji', '#Emoji'],
+    ['emoticons', '#Emoticon'],
+    ['atMentions', '#AtMention'],
+    ['urls', '#Url'],
+    // ['pronouns', '#Pronoun'],
+    ['conjunctions', '#Conj'],
+    ['prepositions', '#Prep'],
+    ['abbreviations', '#Abbr'],
+    ['honorifics', '#Hon'],
+  ];
+
+  // aliases
+  const aliases = [
+    ['emojis', 'emoji'],
+    ['atmentions', 'atMentions'],
+  ];
+
+  const addMethods = function (View) {
+    // add a list of new helper methods
+    selections.forEach(a => {
+      View.prototype[a[0]] = function (n) {
+        const m = this.match(a[1]);
+        return typeof n === 'number' ? m.get(n) : m
+      };
+    });
+    View.prototype.phoneNumbers = phoneNumbers;
+    View.prototype.addresses = addresses;
+    // add aliases
+    aliases.forEach(a => {
+      View.prototype[a[0]] = View.prototype[a[1]];
+    });
+  };
+
+  const hasSlash = /\//;
+
+  const api$5 = function (View) {
+
+    class Slashes extends View {
+      split() {
+        return this.map((m) => {
+          const str = m.text();
+          const arr = str.split(hasSlash);
+          m = m.replaceWith(arr.join(' '));
+          return m.growRight('(' + arr.join('|') + ')+')
+        })
+      }
+    }
+    Slashes.prototype.viewType = 'Slashes';
+
+    View.prototype.slashes = select(Slashes, '#SlashedTerm');
+  };
+
+  var misc$1 = {
+    api: function (View) {
+      api$9(View);
+      api$8(View);
+      api$7(View);
+      api$6(View);
+      addMethods(View);
+      api$5(View);
+    }
+  };
+
+  // a comma, but not a clause break
+  const notClause = [
+    '@hasComma @hasComma', //fun, cool...
+    '(#City && @hasComma) #Country', //'toronto, canada'
+    '(#WeekDay && @hasComma) #Date', //'tuesday, march 2nd'
+    '(#Date+ && @hasComma) #Val', //'july 6, 1992'
+    '(#Adj && @hasComma) #Adj', //nice, pretty
+  ];
+
+  const byComma = function (doc, rules) {
+    const skip = notClause.concat(rules.notClause || []);
+    let commas = doc.match('@hasComma');
+    // remove any non-clause uses
+    commas = commas.filter(m => {
+      // don't split the first word
+      if (m.growLeft('.').wordCount() === 1) {
+        return false
+      }
+      // don't split the last word
+      if (m.growRight('. .').wordCount() === 1) {
+        return false
+      }
+      const more = m.grow('.'); // grow by 1 word in either direction
+      return !skip.some(str => more.has(str))
+    });
+    return doc.splitAfter(commas)
+  };
+
+  // should we split-out a clause (in brackets)?
+  const splitParentheses = function (doc) {
+    // from the misc plugin
+    if (!doc.parentheses) {
+      return doc
+    }
+    let matches = doc.parentheses();
+    matches = matches.filter(m => {
+      return m.wordCount() >= 3 && m.has('#Verb') && m.has('#NN')
+    });
+    return doc.splitOn(matches)
+  };
+
+  // split-out a long quotion, but not 'inline quotes'.
+  const splitQuotes = function (doc) {
+    // from the misc plugin
+    if (!doc.quotations) {
+      return doc
+    }
+    let matches = doc.quotations();
+    matches = matches.filter(m => {
+      return m.wordCount() >= 3 && m.has('#Verb') && m.has('#NN')
+    });
+    return doc.splitOn(matches)
+  };
+
+  const clauses$2 = function (n) {
+    let found = this;
+    // word-rules, like 'but' and 'until', are in the model
+    const rules = this.model.three?.clauses || {};
+
+    found = splitParentheses(found);
+    found = splitQuotes(found);
+
+    found = byComma(found, rules);
+
+    found = found.splitAfter('(@hasEllipses|@hasSemicolon|@hasDash|@hasColon)');
+
+    // each language's own rules
+    const { splitAfter = [], splitBefore = [], splitBeforeGroup = [] } = rules;
+    splitAfter.forEach(str => {
+      found = found.splitAfter(str);
+    });
+    splitBefore.forEach(str => {
+      found = found.splitBefore(str);
+    });
+    splitBeforeGroup.forEach(str => {
+      const m = found.match(str, 0);
+      if (m.found) {
+        found = found.splitBefore(m);
+      }
+    });
+
+    // // misc clause partitions
+    // found = found.splitBefore('as well as .')
+    // found = found.splitBefore('such as .')
+    // found = found.splitBefore('in addition to .')
+
+    // // semicolons, dashes
+    // found = found.splitAfter('@hasSemicolon')
+    // found = found.splitAfter('@hasDash')
+
+    // //
+    // found = found.splitBefore('which (were|are|will)')
+
+    // // he said [...]
+    // found = found.splitAfter('#Noun (said|say|says)')
+
+    // passive voice verb - '.. which was robbed is empty'
+    // let passive = found.match('#Noun (which|that) (was|is) #Adverb? #PastTense #Adverb?')
+    // if (passive.found) {
+    //   found = found.splitAfter(passive)
+    // }
+    // //which the boy robbed
+    // passive = found.match('#Noun (which|that) the? #Noun+ #Adverb? #PastTense #Adverb?')
+    // if (passive.found) {
+    //   found = found.splitAfter(passive)
+    // }
+    // does there appear to have relative/subordinate clause still?
+    // let tooLong = found.filter(d => d.wordCount() > 5 && d.match('#Verb+').length >= 2)
+    // if (tooLong.found) {
+    //   // and after the ..
+    //   found = found.splitBefore('#Conjunction #Preposition')
+
+    //   // let m = tooLong.splitAfter('#Noun .* #Verb .* #Noun+')
+    //   // found = found.splitOn(m.eq(0))
+    // }
+    if (typeof n === 'number') {
+      found = found.get(n);
+    }
+    return found
+  };
+
+  const api$4 = function (View) {
+    View.prototype.clauses = clauses$2;
+  };
+
+  // .clauses() with only its punctuation rules - a language adds its own model.three.clauses
+  var clauses$1 = { api: api$4 };
+
+  // a leading '-', or the real minus-sign, or one after a symbol - '$-5'
+  const minus = /^\s*[-−]|\P{L}[-−]$/u;
+  const signs = /[-−]/g;
+  // any currency symbol - '$', '€', '₽'
+  const currency = /\p{Sc}/u;
+
+  // a decimal-comma, unless the language's model says otherwise.
+  // `ordinal` is regex-source for the ending of a numeric ordinal - '[ºª°]'
+  // `loose` reads a lone decimal-mark before three digits as thousands - '7,938'
+  // `percent` and `currencies` are the words that follow a number - 'per cento', 'euro'
+  const defaults = { decimal: ',', group: '.', ordinal: '', loose: false, percent: [], currencies: [] };
+
+  // the mark that groups thousands can't also be the decimal
+  const groupMark = function (group, decimal) {
+    if (group !== decimal) {
+      return group
+    }
+    return decimal === '.' ? ',' : '.'
+  };
+
+  // '1234567' → '1.234.567'
+  const addGroups = function (int, mark) {
+    const out = [];
+    for (let end = int.length; end > 0; end -= 3) {
+      out.unshift(int.slice(Math.max(end - 3, 0), end));
+    }
+    return out.join(mark)
+  };
+
+  // floating-point noise - 0.1 + 0.2. a whole number is already exact,
+  // and rounding it to 15 digits would corrupt a 16-digit one
+  const tidy$2 = num => (Number.isInteger(num) ? num : Number(num.toPrecision(15)));
+
+  // compile each ordinal-ending once
+  const cache$2 = {};
+  const isOrdinal = function (suffix, src) {
+    if (!src || !suffix) {
+      return false
+    }
+    cache$2[src] = cache$2[src] || new RegExp('^(?:' + src + ')$', 'iu');
+    return cache$2[src].test(suffix)
+  };
+
+  // digits, and any mark that sits between two of them - '1.234,56', '1 000', "1'000"
+  const body = /^[0-9](?:[0-9]|[.,'’\s](?=[0-9]))*/;
+  const count = (str, char) => str.split(char).length - 1;
+
+  // which mark is the decimal, and which one groups the thousands?
+  // two different marks, or a repeated one, say so themselves - '1.234,56', '1.234.567'
+  // a lone '.' or ',' is the only real guess, and the locale makes it
+  const findMarks = function (str, locale) {
+    const dots = count(str, '.');
+    const commas = count(str, ',');
+    // a space or an apostrophe is only ever a thousands-group
+    const soft = str.match(/[ ']/);
+    let decimal = null;
+    let group = soft ? soft[0] : null;
+    if (dots && commas) {
+      // the last one is the decimal
+      decimal = str.lastIndexOf(',') > str.lastIndexOf('.') ? ',' : '.';
+      group = decimal === ',' ? '.' : ',';
+      if (soft) {
+        return null
+      }
+    } else if (dots + commas > 1) {
+      group = dots ? '.' : ',';
+      if (soft) {
+        return null
+      }
+    } else if (dots + commas === 1) {
+      const mark = dots ? '.' : ',';
+      const isGroup = /^[1-9][0-9]{0,2}[.,][0-9]{3}$/.test(str);
+      const isDecimal = mark === locale.decimal && !(locale.loose && isGroup);
+      if (soft || isDecimal || !isGroup) {
+        decimal = mark; // '3,5', and '3.5' anywhere
+      } else {
+        group = mark; // '1.000' where the decimal is a comma
+      }
+    }
+    return { decimal, group }
+  };
+
+  // '1.234,56' → 1234.56, or null for something that isn't one number - '1.2.3'
+  const toNumber = function (str, marks) {
+    let int = str;
+    let fraction = '';
+    if (marks.decimal) {
+      const parts = str.split(marks.decimal);
+      if (parts.length !== 2) {
+        return null
+      }
+      int = parts[0];
+      fraction = parts[1];
+    }
+    // thousands come in threes
+    if (marks.group) {
+      const groups = int.split(marks.group);
+      if (groups[0].length > 3 || groups.slice(1).some(s => s.length !== 3)) {
+        return null
+      }
+      int = groups.join('');
+    }
+    if (!/^[0-9]+$/.test(int) || !/^[0-9]*$/.test(fraction)) {
+      return null
+    }
+    return Number(fraction ? int + '.' + fraction : int)
+  };
+
+  /**
+   * pull-apart a number written in digits - '-5', '1.234,56 €', '3,5%', '2ª'
+   * `pre` is any punctuation that the tokenizer left in front of it - '(-'
+   * `locale` is model.two.europeanNumbers
+   */
+  const read = function (str, pre = '', locale = defaults) {
+    const res = {
+      num: null,
+      prefix: '',
+      suffix: '',
+      hasComma: false,
+      decimal: null,
+      group: null,
+      ordinal: null,
+      currency: null,
+      isPercent: false,
+      isFraction: false,
+    };
+    str = String(str).trim();
+    const begin = str.search(/[0-9]/);
+    if (begin === -1) {
+      return res
+    }
+    let prefix = str.slice(0, begin);
+    const raw = str.slice(begin).match(body)[0];
+    let suffix = str.slice(begin + raw.length);
+    // every kind of space, and both kinds of apostrophe
+    let digits = raw.replace(/\s/g, ' ').replace(/’/g, "'");
+    // a decimal with nothing in front of it - '.5', ',5'
+    const lead = prefix.slice(-1);
+    if ((lead === '.' || lead === ',') && /^[0-9]+$/.test(digits)) {
+      digits = '0' + lead + digits;
+      prefix = prefix.slice(0, -1);
+    }
+    const marks = findMarks(digits, locale);
+    let num = marks ? toNumber(digits, marks) : null;
+    if (num === null) {
+      return res
+    }
+    // a fraction - '1/2'
+    const frac = suffix.match(/^\/([0-9]+)$/);
+    if (frac && Number(frac[1]) !== 0) {
+      num /= Number(frac[1]);
+      suffix = '';
+      res.isFraction = true;
+    }
+    // the sign may be hiding in the punctuation - '(-5)'
+    // .. on either side of the currency - '-$5', '$-5' - but not 'covid-19'
+    if (minus.test(prefix) || /[-−]$/.test(pre)) {
+      num *= -1;
+    }
+    // a numeric ordinal - '2ª', '5-го', '3e'
+    if (isOrdinal(suffix, locale.ordinal)) {
+      res.ordinal = suffix;
+      suffix = '';
+    }
+    res.num = num;
+    res.prefix = prefix.replace(signs, '');
+    res.suffix = suffix;
+    res.decimal = marks.decimal;
+    res.group = marks.group;
+    res.hasComma = marks.group !== null;
+    // remember which space it was - a non-breaking one is put back as one
+    if (marks.group === ' ') {
+      res.group = raw.match(/\s/)[0];
+    }
+    const money = [res.prefix, suffix].find(s => currency.test(s));
+    res.currency = money ? money.trim() : null;
+    res.isPercent = /^\s*[%％]/.test(suffix);
+    return res
+  };
+
+  /**
+   * write a number in digits - 1234.5 → '1.234,5'
+   * `how` is the result of read(), so a number goes back the way it was found.
+   * thousands are only grouped when `how.hasComma` is set
+   */
+  const write$1 = function (num, how = {}, locale = defaults) {
+    if (typeof num !== 'number' || !isFinite(num)) {
+      return ''
+    }
+    num = tidy$2(num);
+    let str = String(Math.abs(num));
+    // leave '1e+21' alone
+    if (/^[0-9]+(?:\.[0-9]+)?$/.test(str)) {
+      let decimal = how.decimal || locale.decimal;
+      // '7,938' was grouped with a comma, so its decimal is a period
+      if (!how.decimal && how.group === decimal) {
+        decimal = groupMark(decimal, decimal);
+      }
+      const parts = str.split('.');
+      let int = parts[0];
+      const fraction = parts[1];
+      if (how.hasComma) {
+        int = addGroups(int, groupMark(how.group || locale.group, decimal));
+      }
+      str = fraction ? int + decimal + fraction : int;
+    }
+    // the sign goes ahead of any currency - '-$5'
+    const sign = num < 0 ? '-' : '';
+    return sign + (how.prefix || '') + str + (how.suffix || '')
+  };
+
+  const sign = '[-+−]?';
+  // '1.234.567,89', or '1234,5' - either mark, the reader sorts-out which is which
+  const digits = "(?:[0-9]{1,3}(?:[.,'’][0-9]{3})+(?:[.,][0-9]+)?|[0-9]+(?:[.,][0-9]+)?)";
+  // 'R$', 'US$', '€'
+  const symbol$1 = '(?:[a-z]{1,2})?\\p{Sc}';
+
+  const cardinal$1 = ['Cardinal', 'NumericValue'];
+  const percent$1 = ['Percent', 'Cardinal', 'NumericValue'];
+  const money = ['Money', 'Value'];
+
+  // build them once per language
+  const cache$1 = new WeakMap();
+
+  /**
+   * tagging rules for numbers written in digits, as [regex, tags, example].
+   * test them on the term's text, not its 'normal' - which has lost its commas
+   */
+  const regexes = function (locale = defaults) {
+    if (cache$1.has(locale)) {
+      return cache$1.get(locale)
+    }
+    const reg = str => new RegExp('^' + str + '$', 'iu');
+    const out = [
+      [reg(sign + symbol$1 + ' ?' + sign + digits + '(?:[kmb]|bn)?\\+?'), money, '€5,30'],
+      [reg(sign + digits + ' ?' + symbol$1 + '\\+?'), money, '5,30€'],
+      [reg(sign + digits + '\\+?'), cardinal$1, '1.234,56'],
+      [reg(sign + '[.,][0-9]+\\+?'), cardinal$1, ',5'],
+      [reg(sign + digits + ' ?[%％]\\+?'), percent$1, '3,5%'],
+      [reg(sign + '[.,][0-9]+[%％]'), percent$1, ',5%'],
+    ];
+    // '2ª', '5-го', '3e'
+    if (locale.ordinal) {
+      out.push([reg('[0-9]+(?:' + locale.ordinal + ')'), ['Ordinal', 'NumericValue'], 'ordinal']);
+    }
+    cache$1.set(locale, out);
+    return out
+  };
+
+  const reason$1 = 'european-number';
+  // '€', '₽', 'R$', 'US$'
+  const symbol = /^[a-z]{0,2}\p{Sc}$/iu;
+  // only in capitals - 'EUR 5', not 'eur'
+  const codes = /^(?:EUR|USD|GBP|CHF|JPY|CAD|AUD|BRL|MXN|RUB|CNY)$/;
+  const percent = /^[%％]$/;
+
+  const isValue = term => term.tags.has('Value');
+  // nothing but a space between this word and the next - not '5, euro'
+  const touches = term => /^\s*$/.test(term.post);
+
+  // do these words come next? - 'per cento'
+  const hasPhrase = function (terms, i, words) {
+    return words.every((w, o) => terms[i + o] && terms[i + o].normal === w && (o === words.length - 1 || touches(terms[i + o])))
+  };
+
+  /**
+   * a number takes its meaning from the word beside it - '5,30 €', '50 per cento', 'mille euro'.
+   * the number is tagged #Money or #Percent, and the word beside it #Currency or #Unit.
+   * the words come from the model - { percent: ['per cento'], currencies: ['euro'] }
+   */
+  const tagNeighbours = function (terms, view) {
+    const { world, model, methods } = view;
+    const { setTag, unTag } = methods.one;
+    const locale = model.two.europeanNumbers;
+    const phrases = (locale.percent || []).map(str => str.split(' '));
+    const words = new Set(locale.currencies || []);
+    const isCurrency = term => term.tags.has('Currency') || symbol.test(term.text) || words.has(term.normal);
+    const isCode = term => symbol.test(term.text) || codes.test(term.text);
+
+    for (let i = 0; i < terms.length; i += 1) {
+      if (!isValue(terms[i]) || terms[i].tags.has('Ordinal')) {
+        continue
+      }
+      // the whole number - '1 000', 'trois cent'
+      let end = i;
+      while (terms[end + 1] && isValue(terms[end + 1]) && touches(terms[end])) {
+        end += 1;
+      }
+      const run = terms.slice(i, end + 1);
+      const next = touches(terms[end]) ? terms[end + 1] : null;
+      const before = terms[i - 1];
+      const phrase = next ? phrases.find(a => hasPhrase(terms, end + 1, a)) : null;
+      if (phrase) {
+        // 'cento' is not a second number
+        const unit = terms.slice(end + 1, end + 1 + phrase.length);
+        unTag(unit, 'Value', model.one.tagSet);
+        setTag(unit, 'Unit', world, false, reason$1);
+        setTag(run, 'Percent', world, false, reason$1);
+        end += phrase.length;
+      } else if (next && percent.test(next.text)) {
+        setTag(run, 'Percent', world, false, reason$1);
+        setTag([next], 'Unit', world, false, reason$1);
+      } else if (next && (isCurrency(next) || codes.test(next.text))) {
+        setTag(run, 'Money', world, false, reason$1);
+        setTag([next], 'Currency', world, false, reason$1);
+      } else if (before && isCode(before) && touches(before)) {
+        // only a symbol goes in front - '€ 5,30', 'CHF 12'
+        setTag(run, 'Money', world, false, reason$1);
+        setTag([before], 'Currency', world, false, reason$1);
+      }
+      i = end;
+    }
+  };
+
+  const reason = 'european-number';
+  // leave these to the language's own tagger - '12.05.2020', '15.30', '555-1234'
+  // .. and a german ordinal keeps its period outside of the term - '3.'
+  const skip = ['Date', 'PhoneNumber', 'NumberRange', 'Ordinal'];
+
+  // tag numbers written in digits, from their raw text - '1.234,56', '3,5%', '5,30€'
+  const tagNumbers$1 = function (view) {
+    const { world, model, methods } = view;
+    const regs = regexes(model.two.europeanNumbers);
+    const setTag = methods.one.setTag;
+    view.docs.forEach(terms => {
+      terms.forEach(term => {
+        if (!/[0-9]/.test(term.text) || skip.some(tag => term.tags.has(tag))) {
+          return
+        }
+        const found = regs.find(a => a[0].test(term.text));
+        if (found) {
+          setTag([term], found[1], world, false, reason);
+        }
+      });
+      // '5,30 €', '50 per cento'
+      tagNeighbours(terms, view);
+    });
+  };
+
+  /**
+   * numbers written in digits, with a decimal-comma - '1.234,56', '3,5%', '5,30 €'
+   * shared across many languages
+   * tags them, and adds a reader and writer:
+   *   const { read, write } = doc.methods.two.europeanNumbers
+   *   const locale = doc.model.two.europeanNumbers
+   *   read('1.234,56', term.pre, locale).num // 1234.56
+   *   write(1234.56, { hasComma: true }, locale) // '1.234,56'
+   * a language sets its own marks in model.two.europeanNumbers - { group: ' ', ordinal: 'er?' }
+   * and its own words - { percent: ['per cento'], currencies: ['euro'] } - for '50 per cento', 'mille euro'
+   */
+  var europeanNumbers = {
+    model: { two: { europeanNumbers: { ...defaults, percent: [], currencies: [] } } },
+    methods: { two: { europeanNumbers: { read, write: write$1, regexes } } },
+    compute: { europeanNumbers: tagNumbers$1 },
+    hooks: ['europeanNumbers'],
+  };
+
+  // Generated by scripts/pack/index.js; see data/README.md for source files.
+  var properNouns = {
+    "ProperNoun": "true¦aIbDc8dalhousHe7f5gosford,h4kirby,landsdowne,m2nis,r1s0wembF;herwood,paldiB;iel,othwe1;cgi0ercedes,issy;ll;intBudsB;airview,lorence,ra0;mpt9nco;lmo,uro;a1h0;arlt6es5risti;rl0talina;et4i0;ng;arb3e0;et1nt0rke0;ley;on;ie;bid,jax",
+    "Organization": "true¦0:4Q;1:3Z;a3Vb3Dc2Md2Fe2Af25g1Yh1Ri1Nj1Lk1Jl1Gm13n0Ro0Op0Equ0Dr04sStIuDvAw4xiaomi,y2;amaha,mca,ou2wca;gov,tube;a5e3iki2orld trade organization;leaRpedia;lls fargo,st2;field,inghouse;l2rner bros;greens,l street journal,m1C;an halPerizon,isa,o2;dafone,l2;kswagNvo;b5kip,n3ps,s2;a today,ps;esco,i2;lever,ted nations;er,s; mobile,aco beTd bQe8gi fridays,he 4im hortons,mz,o2witter;shiba,y2;ota,s r us;b3carpen3Mdaily ma1holli0s2who;mashing pumpkins,uprem0;ea2lack eyed peas,yrds;ch boys,tl0;l3n3Us2xas instruments;co,la m1F;efonica,us;aCcBe8iemens,mirnoff,np,o6p5quare0Dt2ubaru;a2eer02;rbuc2to1;ks;eci2Cice gir5;ny,undgard2;en;a3x pisto2;ls;g1Wrs;hool1Sientology;feway,insburys,lesforce,msung;adiohead,b9e5o2yanair;man empire,yal 2;b2dutch she5;ank;a4d 2max,vlon;bu2c2Bhot chili peppers,lobster;ll;ders digest,l madrid;c,s;antas,iznos;a9bs,e6fizer,hilip5i4r2;emier 2udential;leagTo1;nk floyd,zza hut; morrCs;psi3tro2ugeot;bras,china,nas;!co;lantir,n2ypal; 3asonic,da2Q;ld navy,pec,range juli3xf2;am;us;aAb9e8fl,h7i6o2sa,vid5wa;k4minat3tre dame,vart2;is;ing1F;ia;ke,ntendo,ssan,vV;l,s;c,stle,tflix,wsweek;a,c;ndos,s3t2;o,west;a,car,daq;aDeAi7lb,o4tv,y2;spa2;ce;b1nsanto,ody blu0t2;ley cr2or0T;ue;c3t2;as,subisM;helin,rosoft;dica3rcedes benz,talli2;ca;id,re;cs milk,ttel,zda;a presse,e2g,ittle caesars; oreal,novo,x2;is,mark,us;atv,fc,kk,lm,m2odak;art;iffy lube,oy division,pmorgan2sa;! chase;bm,hop,k4n2tv;g,te2;l,rpol;ea;a7e6i4o2sbc,yundai;me dep2nda;ot;tac2zbollah;hi;althYwlett pack1V;lliburton,sbro;eneral 6hq,ithub,l5mb,o2reen day,ucci;ldman sachs,o2;dye2gle;ar;axo smith kline,encoZ;electric,m2;otors;a5bi,c barcelo4da,edex,i3leetwood mac,o2rito lay;rd,xcon;at,fa,restone;na;cebook,nnie mae;bay,sa,u5x2;ecutiveYxon2; m2m2;ob1;!rosceptics;aimler,e6isney,o5u2;nkin donu3pont,ran dur2;an;ts;j,w jon0;a,f lepp17ll,peche mode,r spiegel,stiny's chi2;ld;aObc,entrMhIiGloudflaFnn,o4r2;aigsli8eedence clearwater reviv2ossra1;al;cAinba9l7m3n2ors,stco;ferenceJgressionI;ca4merce3p2;aq; bo0Y;st;dplVg2;ate;se;a c2o chanT;ola;re;a,sco2tigroup;! systems;ev3i2;ck fil a,na daily;r2y;on;al2; committee;d3pital o2rls jr;ne;bury,ill2;ac;aFbc,eCfAl6mw,ni,o2p,rexiteeV;ei4mbardiJston 2;glo2pizza;be;ng;o3ue c2;roW;ckbuster video,omingda2;le; g2g2;oodriM;cht3e ge0rkshire hathaw2;ay;el;cardi,idu,nana republ4s2xt6y6;f,kin robbi2;ns;ic;bYcUdidTerosmith,iSlLmFnheuser busEol,ppleBr7s5u4v3y2;er;is,on;di,todesk;hland o1sociated F;il;b4g3m2;co;os;ys; compu2be0;te2;rs;ch;c,d,erican4t2;!r2;ak; ex2;pre2;ss; 6catel3ta2;ir;! lu2;ce2;nt;jazeera,qae2;da;g,rbnb;as;/dc,ademy of scienc0er,tivision2;! blizz2;ard;es;ba",
+    "City": "true¦0:75;1:62;2:6H;3:6K;4:5T;5:5M;a6Ab55c4Kd4Ae46f3Yg3Jh3Bi33j2Yk2Gl24m1Nn1Do1Ap0Xq0Vr0Ps06tSuRvMwExiCyAz6;a8h6ibo,urich;a6e6ongsh0;ng3J;greb,nzibar;ang2e6okohama,unfu;katerin3Jrev0;a6n0R;m5n;arsCeBi7roclCu6;h0xi,zhou;c8n6;d6nipeg,terth4;hoek,sor;hita,klow;l65xford;aw;a9e7i6ladivostok,olgograd;en3lnius;nice,r6;o3sailles;lencia,ncouver,r3ughn;lan bator,rumqi,trecht;aGbilisi,eFheEiCoAr8u6;lsa,nis,r6;in,ku;i6ondh64;este,poli;kyo,msk,ronto,ulo6;n,uT;an6jua3l2Vmisoara,ra3;jin,shui; hague,ssaloniki;gucigalpa,hr0l aviv;briz,i7llinn,mpere,ng6rtu,shk2T;ier,sh0;an,chu1n0pei,yu0;aFeEh9kopje,oweto,t8u6;ra6zhou;baya,t;aten is57ockholm,rasbourg,uttgart;an9e7i6;jiazhua1llo1mla,y0;f52n6;ya1zh5;ghai,tou;attle,oul,v46;cramento,int DlCn6o paulo,pporo,rajevo; 8aa,t6;a 6o domingo;a3fe,m1O;antonio,diego,francisco,j6pedro,salvador;o6u0;se;em,t lake city,z27;louis,peters26;aAe9i7o6;me,stov,t5B;ga,o6yadh;! de janeiro;cife,ims,nnes,ykjavik;bat,ip4leigh,nchi,walpindi;ingdao,u6;ez2ito;aGeFhEiDoAr8u7yong6;ya1;ebla,ya1;a6etoria;gue,to;rt6zn0; 6land,o;au prince,elizabeth,said;ls5raeus,tts28;iladelphia,nom penh,oenix;ki1tah tikva;dua,lerZnaji,ris,t6;na,ras;ak46dessa,msk,r7s6ttawa;aka,lo;an,dos;a8ew6ingbo,ovosibirsk,yc; 6castle;delhi,orleans,taipei;g9irobi,n6ples,shv35tchez,v0;ch7ji1t6;es,o1;a1o1;a7o6p4;ya;no,saki;aFeDiAo7u6;mbai,nich,scat;gadishu,nt7s6;cow,ul;evideo,pellier,real;ami,l7nsk,s6;kolc,sissauga;an,waukee;cca,d6lbourne,mphis,ndoza,ssi3;an,ellin,i3;cau,drBkassar,lAn9r6shhad;aca7ib6rakesh,se2N;or;ibo,y;aus,chGdalay,ila;mo;id;aEeBi9o7u6vUy2;anNcknow,dhia3;n6s angeles;d2g beach;brev2Dege,ma6nz,sb2verpool;!ssol; mans,i6;c6pzig;ester; p7g6hore,n0Es vegas,usanne;os;az,lata;aJharHiDlaipeCoArakow,u8y6;iv,o6;to;ala lump4n6;mi1sh0;hima,lkata,pavog4si6wlo2;ce;da;ev,n7r6;kuk,ov;gst2sha6;sa;k6toum;iv;bIdu3llakurichi,mpala,n7ohsiu1ra6unas,waguchi;chi,j;d6o,p4;ahar,y;a8e7i6ohannesW;lin,n0;ddah,rusalem;ip4k6;arta;bad0mphal,nBrkutVs8taYz6;mir,tapala6;pa;fah0l7tanb6;ul;am30i2I;che2d6;ianap2Nore;aBe8o6yder2X; chi mi6ms,nolulu;nh;f7lsin6rakli2;ki;ei;ifa,lifax,mDn6rbin,va3;g9nover,oi;aGdanFenEhDiQlasgCoAraz,u6;a6jrat;dal7ng6yaquil;zhou;ajara,upe;ld coast,then6;burg;ow;ent;eva,oa;sk;lw8n6za;dhi6gtok;nagar;ay;aisal2Aes,o9r7ukuya6;ma;ankfu6esno;rt;rt6sh0; wor7ale6;za;th;d6indhov5l paso,ss5;in6mont2;bur6;gh;aCe9haka,isp4o8resd5u6;b6esseldorf,nkirk,rb0shanbe;ai,lin;ha,nggu0rtmund;hradTl7nv6troit;er;hi;donghJe7kar,l6mascus,r es salaam,ugavpiZ;i0lV;gu,je2;aKebu,hBleve0Wo6raiova,uritiba;lo8n7penhag5r6;doba,k;akLst0W;gVm6;bo;aCen9i7ongqi1ristchur6;ch;ang m8ca6ttago1;go;g7n6;ai;du,zho1;ng6ttogram;ch9sha,zhou;gliari,iAlga9mayenKn7pe town,r6tanP;acDdiff;berra,c6;un;ry;ro;aXeOhLirmingham,oKrAu6;chareUdapeUenos air8r6s0tu0;g6sa;as;es;aAis7usse6;ls;ba7t6;ol;ne;sil9tisla8zzav6;il6;le;va;ia;gota,st2;op7ubaneshw6;ar;al;iDlAng9r6;g5l6n;in;en;aluru,hazi;fa7grade,o horizon6;te;st;ji1rut;ghdad,kGnAot9r8s7yan n4;ur;el,rah;celo3i,ranquilla;ou;du1g7ja lu6;ka;alo7k6;ok;re;ng;ers6u;field;a06b03ccra,ddis ababa,gartala,hmedYizawl,lTmQnIqaba,rFsCt8uck6;la6;nd;he8l6;an6;ta;ns;h6unci2;dod,gab6;at;li6;ngt2;on;a9c6kaPtwerp;hora7o3;na;ge;h8p6;ol6;is;eim;aravati,m0s6;terd6;am; 8buquerq7eppo,giers,ma6;ty;ue;basrah al qadim6mawsil al jadid6;ah;ab6;ad;la;ba;ra;idj0u dha6;bi;an;lbo7rh6;us;rg",
+    "Place": "true¦0:4Y;1:50;2:4A;3:4H;4:3O;5:30;6:4Q;a4Mb3Oc31d2Oe2Ef2Cg22h1Qi1Mjapa2Sk1Il19m0Xn0Po0Lp0Br07sVtPuNvLw9y7;a7ork,yz;kutsk,ngtze;aFeEhitDiBo7upatki,ycombe;king,o7;d7l1I;b3Xs7;i4tock;c0UllowbroEn7;c2Ygh2;by,church;ed0ntw3Os2A;ke8r40t7;erf1f1; is0If43;auxhall,irgin is0Lost7;ok;laanbaatar,pto7xb3M;n,wn;aBeotihuacan,h9ive4Go8ruro,sarskoe selo,u7;lum,zigoot;nto,rquay,tt2S;am3e 7orn3N;bronx,hamptons;hiti,j mahal,u1V;aHcotts bluff,eFfo,hEoCpringBt9u7yd2O;dbury,ez,n7;der05set3K;aff1ock2Vr7;atf1oud;hill,w5;ho,uth7; 1Qam27wold;erbroKopping1G;a7ine;f30t0;int lawrence riv6khalin;ayleigh,ed9i7oc26;chmond,o gran4ver7;bend,fr0Esi4; sea,cliffe,hill;aDeAhx,i7ompeii,utn2;c8ne7tcairn; 2Wc0M;kering,t0;k,lh2mbr8n7rth;n1Pzance;oke;cif3Gpahanaumokuakea,r7;k7then0;si4w5;ak9ld t2Jr8x7;f1ley;ange county,f1inoco;mZw5;eAile,o7;r7tt2V;th7wich; 10am1H;gev,uschwanstein,w7; eng8a7h2markKport;rk;land;aAco,e8i7uc;dt26ll17;adow7kong;lands;chu picchu,gadan,iBlAn9ple8r7;kh2; 1Kw5;hattan,sf2J;ibu,t0vern;dstone,n st7;!re7;et;aBeAgw,hr,i7owlSynd06;n7ttle italy;coln memori7dley;al;asi4w3;kefr9mbeth,n7;ca2Mg7sing;f1ley,t0;ont;azan kremlin,e9itchen6o8rasnoyar7ul;sk;re0Xsrae;ns0Ks1X;ax,lf1n8ps7;wiP;d7glew5verness;ian2Aochina;aFeDi8kg,nd,ov7unti2J;d,enweep;gh8llc7;reN;bury,l7;and7;!s;r7yw5;ef1tf1;libu26mp8r7stings;f1lem,row;stead,t0;aFodavari,r7uelph;avenCe7imsW;at Aen7; 8f1Iwi7;ch;acr3valley;britain,lak3;hur7;st;ng3y village;airhavKinancial7ra; district;aCgliBnf19ppiAu9ver8x7;et6f1;glad3t0;rope,st0;ng;nt0;rls1Ms7;t 7;e7si4;nd;aEeCfw,igBo9ryd8u7xb;mfri3nstable,rh2tt0;en;nca1ArcMv6w7;nt0C;by;nh2r7vonport;ry;nuAr7;l8t7;f1moor;ingt0;be;aNdg,eLgk,hElDo7royd0;l8m7rnwall;pt0;c9lingw5osse7;um;ood;he0U;earwat6t;aBel9i7uuk;chen itza,mney rock,n7ricahua;atT;m0Zt7;enh2;mor7rlottetQth2;ro;dar 7ntervilB;grove;ldBmAr7versh2;lis8rizo pla7;in;le;bNpbellf1;weT;a01eQingley,kk,lackOoNr7uckX;aIiCo7;ckt0ok7wns cany0;lyn,s7;i4to7;ne;de;dge8gh7;am,t0;n8t7;own;or7;th;ceb8m7;lPpt0;rid7;ge;ardwalk,lt0;bu7pool,waA;rn;aconsfFdf1lCrAverly9x7;hi7;ll; hills;wi7;ck; air,l7;ingh2;am;ie7;ld;ltimore,rnsl8tters7;ea;ey;bMct0driadic,frica,ginKlHmericas,nBrcAs9tl8ylePzor3;es;!antA;hcroft,ia; de triomphe,t8;adyr,caAdov6tarct7;ic7; oce7;an;st6;er;be8dersh7hambra,list0;ot;rt0;cou7;rt;bot9i7;ngd0;on;sf1;ord",
+    "Region": "true¦0:2J;1:2G;2:2P;3:2A;a2Nb2Ac1Wd1Res1Qf1Og1Jh1Fi1Aj16k11l0Ym0Nn07o05pYqUrRsJtEuBverAw6y4zacatecas;akut0ork3u4;cat1kon;a5est 4isconsin,yoming;bengal,virgin0;rwick3shington4;! dc;acruz,mont;dmurt0t4;ah,tar4; 2Ka0X;a6e5laxcala,ripura,u4;scaDva;langa2nnessee,xas;basco,m4smOtar24;aulipas,il nadu;a8elangor,i6o5taf11u4ylhet;ffXrrey,s19;me1Bnora,uth V;ber0c4kkim,naloa;hu1ily;n5rawak,skatchew1xo4;ny; luis potosi,ta catari2;a4hode i9;j4ngpur;asth1shahi;inghai,u4;e4intana roo;bec,en4retaro;sl0E;a8e4unjab;i,n5r4;ak,nambuco;ang,nsylv4;an0;hang,ra4;!na;axaca,disha,h4klahoma,ntar4reg7ss0Ax0F;io;aIeBo6u4;evo le4navut;on;r4tt15va scot0;f6mandy,th4; 4ampton3;caroli2dakota;olk;braska,vada,w4; 6foundland4;! and labrad4;or;brunswick,hamp3jers5mexiTyork4;! state;ey;galPyarit;aAeghalaya,i6o4;nta2r4;dov0elos;ch6dlanDn5ss4zoram;issippi,ouri;as geraPnesota;ig1oac1;dhy12harashtra,ine,lacca,ni5r4ssachusetts;anhao,i el,ylG;p4toba;ur;anca3e4incoln3ouisI;e4iR;ds;a6e5h4omi;aka06ul2;dah,lant1ntucky,rala;bardino,lmyk0nsas,r4;achay,el0nataka;alis6har4iangxi;kh4;and;co;daho,llino7n4owa;d5gush4;et0;ia2;is;a6ert5i4un1;dalFm0D;ford3;mp3rya2waii;ansu,eorg0lou7oa,u4;an4izhou,jarat;ajuato,gdo4;ng;cester3;lori4uji1;da;sex;ageUe7o5uran4;go;rs4;et;lawaMrby3;aFeaEh9o4rimea,umbr0;ahui7l6nnectic5rsi4ventry;ca;ut;ima,orado;la;e5hattisgarh,i4uvash0;apRhuahua;chn5rke4;ss0;ya;ra;lGm4;bridge3peche;a9ihar,r8u4;ck4ryat0;ingham3;shi4;re;emen,itish columb0;h0ja cal8lk7s4v7;hkorto4que;st1;an;ar0;iforn0;ia;dygHguascalientes,lBndhr9r5ss4;am;izo2kans5un4;achal 7;as;na;a 4;pradesh;a6ber5t4;ai;ta;ba5s4;ka;ma;ea",
+    "FemaleName": "true¦0:I4;1:I8;2:HG;3:HY;4:HH;5:HL;6:IL;7:IP;8:G8;9:IH;A:G1;B:GZ;C:HQ;D:IE;E:AF;F:HU;G:H1;aFSbEOcCVdC4eARfA9g9Kh92i8Sj7Pk6Rl5Cm3Sn39o36p2Uqu2Tr22s11t0Bu09vZwSxi30yOzH;aLeIineb,oHsof4;e3Df4la,ra;h2iKlIna,ynH;ab,ep;da,ma;da,h2iHra;nab;aJeIing,olACu0vH;et8onCT;le0sen4;el,gmur,n,s89;aMendD6hiCNiH;lJnH;if3TniHo0;e,f3S;helmi0lHma;a,ow;ka0nB;aNeKiHusa5;ck7JkIl8oleAviH;anEenI4;ky,toriAT;da,lma,rHs0;a,nHonica;a,ice;leHnesG9;nHLrH;i1y;g9rHs7;su5te;aXeThQiMoKrHu5y2;acI4iHudy;c4na,sH;hEta;nHr0F;iEya;aJffany,nHs7;a,gtiH;ng;!nEUra;aIeHomasi0;a,lma,o7Pres1;l4ndolwethu;gan,o7NrIssH;!a,ie;eHi,ri6;sa,za;bOlMmKnIrHs7tia0wa0;a7Gyn;iHya;a,ka,s7;arEe2iHm6Nra;!ka;a,iH;a,t7;at7it7;a0Bcarlett,e07hViSkye,neza0oQri,tNuIyH;bil,lvi1;ha,niAsIzH;an39et8ie,y;anHi6;!a,e,nH;aCe;aIeH;fan3l4Wphan5U;cH6r5;fi9KnHphi1;d2ia,ja,ya;er2lv4mon1nIobhan,tH;a,i;dy;aMeIirHo0y5;a,lCU;ba,e0i5lJrH;iHr60yl;!dan;ia,lD7;imaa,ki2nJrIu0w0yH;la,na;i,le9on,ron,yn;aIda,ia,nHon;a,on;!ya;lJrIvH;da,inj;e0ife;en1i0ma;anvi,bLd57har,iBkKlJmInd2rHs7vannaC;aCi0;ant7i2;lCYma,ome;ineh,u2;in1ri0;a03eYhWiToHuthCW;bRcQl7XnPsJwIxH;anAEie,y;an,e0;aIeHie,lD;ann6ll1marCQtA;!lHnn1;iHyn;e,nH;a,dE;da,i,na;hel5Rio;bin,erAyn;a,cIkHmas,nEta,ya;ki,o;h8Bki;ea,iannon,oH;da,n1F;an0bIemEgi0i0nHta,y0;a7Oee;a,eH;cHkaC;a,ca;chIe,i0mo0nHquel,y0;di,ia;ael,elHiB;!e,le;een3ia0;aOeNhKia,oIrH;iscil3Audence;lHrt4;i0ly;iloIoebe,ylH;is,lis;me0;ggy,nelope,r5t2;ige,m0Nn59o5rvati,tIulH;a,et8in1;ricHt4F;a,e,ia;ctav4deIfCCksa0lHphCCumou;a,ga,iv4;l4t8;aTeRiLoIurHy5;!ay,ul;a,eIor,rHur;aCeFma;ll1mi;aLcJharika,kIlaHna,s7ta;!y;a,iDBki;hoGk9HolH;a,e4G;!mh;hir,lHna,rissa;!a,lBD;dLima,nKomi6rges,tH;aHhal3;lHs7;i1ya;cy,et8;e9iECya;a08ckenz3e00iMoJuriel,yH;a,rH;a,iMna,tG;i2llB2nH;a,iH;ca,ka,que;a,cSdori,kaRlMmi,nKrHtzi;aIiH;am;!nB;dy,eHh,n3;nhGrva;aKdJe0ica,lH;iHy;cent,e;red;!gros;!e5;ae5hH;ae5el3T;agan,gNi,lKrH;edith,iIon,yH;em,l;em,ssa;an3iHlisa;nHsBY;a,da;!an,han;b07cADd05e,g03ha,i02ja,l00nZrLsoumeh,tKuIvis,xB0yHz3;bell,ra,soun;d6rH;a,eF;h82ild1t3;a,cTgPiKjor3l7Gn3s7tJwa,yH;!aHbeth,ja9lou;m,nB0;a,ha,in1;!aJbel,eIja,lDna,sHtza;!a,ol,sa;!l1A;!h,m,nH;!a,e,n1;arJeIie,oHr3Yueri8;!t;!ry;et3Wi36;el4Li6Zy;dy,on,ue5;ak,en,iHlory;a,ka,nB;a,re,s3te;daHg3;!len1;alDd3elHge,ison,on0;ei9in1yn;el,le;a0Me0BiWoQuLyH;d4la,nH;!a,dIe2KnHsey;!a,e2J;a,sey;ann,cJel0Ois1lIna,pHz;e,iA;a,u;iHy;a2Oe,ja,l2JnB;is,l1QrItt1HuH;el5is1;aJeIi6na,rH;a9Vi6;lei,n1tA;!in1;aTbb95dSepa,lNnKsJvIzH;!a,beth,et8z3;!ia;a,et8;!a,dH;a,sHy;ay,ey,i,y;a,iJja,lH;iHy;a9Qe;!aH;!nE;ia,ya;!nH;!a,ne;aPda,e0iNjYla,nMoKsJtHx8Ry5;iHt3;c4t4;edi,lC6;la,nHra;a,ie,o2;a,or1;a,gh,laH;!ni;!h,nH;a,d2e,n5K;cOdon0iNkes7mija,na,rMtJurIvHxmi,y5;ern1in4;a,e4Zie,yn;as7iIoH;nya,ya;fa,s7;a,is9R;a,la;ey,ie,y;a01eWhaViNlea,oMrJyH;lHra;a,ee,ie;istHy67;a,en,iHy1E;!e,n55;nul,ri,urtney;aNerMley,mJrHzzy;a,stH;en,in;!berlH;eHi,y;e,y;a,stF;!na,ra;dij1w5;el7LiKlJnIrH;a,i,ri;d2na,za;ey,i,lB6s3y;ra,s7;cey,diatou,ede,iSlQmPrNss6EtKviAyH;!e,lH;a,eH;e,igh;!a68eIhHi4LlDri0y;ar83er83ie,leFrAVy;!lyn89ri0;a,en,iHl5Poli0yn;!ma,nEssa;a5il1;eigh,i,lH;e,ie;a,tl6F;a0AeZiWoOuH;anMdLlHst7U;es,iH;a88eHssa;!n9tH;!a,te;ith,y;a,iA;!anNcelDdMelGhan7HleLni,sIva0yH;a,ce;eHie;fHlDph7K;a,in1;en,n1;i6y;!a,e,n3X;lHng;!ian,lH;!ian;anNle0nKrJsH;ica,sH;!e,ica;i,ri;!a,elGifer,nH;a,et8iHy;!e,fer;a,eJiInH;a,eIiH;e,n1;!t8;cMda,mi,nIque27sminEvie2y9zH;min6;a6eIiH;ce,e,n1s;!lHssa,t0A;e,le;inIk68lDquelH;in1yn;da,ta;da,lPmOnNo0rMsIvaHwo0;!na;aIiHla,obel;do2;belHdo2;!a,e,l34;ati,en1i0ma;di2es,grid;a9elBoge9;a,e9ia0o0se;aQeNiIoHyacinth;da,ll3rtense;lImaH;ri;aIdHlaI;a,egard;ry;ather,iIlHnrietArmi9ster;en2Rga,mi;di;biba,iley,lNnMrJsnItHwa,yley;ice,t3;aa;iHmony,ri4Z;etH;!te;aCnaC;a,ey,l3;a01eViQlOoNrKunJwH;enHyneth;!dolD;ay,el;acieIetHiselB;a,chF;!la;ld1Aogoosh;adys,enHor4ynis;a,da,na;aKgi,lIna,ov85selHta;a,e,le;da,liH;an;!n0;mLnJorgIrH;ald5Ki,m3Btrud6;et8i4U;a,eHna;sis,vieve;ma;bHle,rnet,yG;iIrielH;a,l1;!ja;aTeQiPlorOoz4rH;anJeIiH;da,eB;da,ja;!cH;esIiHoise;n1sca;!ca;a,enc4;en,o0;lIn0rnH;anB;ec4ic4;nArKtHy6;emIiHma,oumaA;ha,ma,n;eh;ah,iBrah,za0;crin,d0Qevi,ileFk0Ol07mXnid,rUsOtNuMvHwa;aKelIiH;!e,ta;inEyn;!a;!ngel4O;geni1nice;hel,ien9ta;mLperanKtH;eIhHrel5;er;l2Zr6;za;a,eralB;iHma,ne4Eyn;cHka,n;a,ka;aPeOiLmH;aIeHie,y;li9;!li9nuH;elG;lHn1;e6iHy;a,e,ja;ly,rald;!nue5;aWeUiNlMma,no2oKsJvH;a,iH;na,ra;a,ie;iHuiH;se;a,en,ie,y;a0c4da,e,f,nMsJzaH;!betHveA;e,h;aHe,ka;!beH;th;!a,or;anor,nH;!a,i;!in1na;ate1Pta;vi;eIiHna,wi0;e,th;l,n;aYeMiLjeneKoH;lores,minique,n39rHtt3;a,eFis,la,othHthy;ea,y;ba;an09naCon9ya;anQbPde,eOiMlJmetr4nHsiree;a,iH;ce,se;a,iIla,orHphi9;es,is;a,lah;dHrdH;re;!dee,na;!b2EoraCraC;a,d2nH;!a,e;hl4i0lal,mNnLphn1rIvi1VyH;le,na;a,by,cIia,lH;a,en1;ey,ie;a,et8iH;!ca,el19ka;arHia;is;a0Qe0Mh04i02lUoJristIynH;di,th4;al,i0;lPnMrIurH;tn1C;aJd2IiHn2Iri9;!nH;a,e,n1;!l3;cepcion,n3sH;tanHuelo;ce,za;eHleF;en,t8;aJeoIotH;ilde;!pat2;ir6rJudH;et8iH;a,ne;a,e,iH;ce,sY;a2er2ndH;i,y;aQeNloe,rH;isJyH;stH;al;sy,tH;a1Men,iHy;an1e,n1;lseIrH;!i6yl;a,y;nMrH;isKlImH;ai9;a,eHot8;n1t8;!sa;d2elGtH;al,elG;cIlH;es8i41;el4ilH;e,ia,y;itlYlXmilWndVrMsKtHy5;aIeIhHri0;er1DleFrDy;ri0;a32sH;a31ie;a,iOlLmeJolIrH;ie,ol;!e,in1yn;lHn;!a,la;a,eIie,otHy;a,ta;ne,y;na,ssa;ace,ice;a,e,l1;isAl3;in,yn;arb0Je02iZlXoUrH;andi6eRiJoIyH;an0nn;nwDoke;an3BdgMgiLtH;ney,tH;!aInH;ey,i,y;ny;d,t8;etH;!t6;an0e,nH;da,na;bbi6glarInH;iAn3;ka;ancHythe;a,he;anca,lja0nH;iAtH;ou;aVcUlinBniArPssOtJulaCvH;!erlH;ey,y;hJsy,tH;e,iHy6;e,na;!anH;ie,y;!ie;nItHyl;ha,ie;adIiH;ce;et8i9;ca,ky;!triH;ce,z;a2o2ra;a2Sb2Md23g1Zi1Qj5l16m0Xn09oi,r04sVtUuOvNwa,yHz2;aKes7gJlIn,seH;!l;in;un;!nH;a,na;a,i2J;drLguJrIsteH;ja;el4;stH;in1;a,ey,y;aahua,he0;hIiya,ja,miAtrH;id;aLlHton;eIi6yH;!n;e,iHy;gh;!nH;ti;iJleIo7piA;ta;en,n1t8;aHelG;!n1J;a01dje5eZgViTjRnKtoHya;inet8nH;el5ia;te;!aKeIiHmJ;e,ka;!mHtt6;ar3;!belIliHmU;sa;!l1;a,eliH;ca;ka,sHta;a,sa;elHie;a,iH;a,ca,n1qH;ue;!tH;a,te;!bImHstasiMya;ar4;el;aLberKeliJiHy;e,l4naH;!ta;a,ja;!ly;hGiIl4nB;da;a,ra;le;aWba,ePiMlKthJyH;a,c4sH;a,on,sa;ea;iHyson;e,son;a,cIn1sHza;a,e,ha,on,sa;e,ia,ja;c4is7jaKksaKna,sJxH;aHia;!nd2;ia,saH;nd2;ra;ia;i0nIyH;ah,na;a,is,naC;la;c7da,leFmNnLsH;haClH;inHyY;g,n;!h;a,o,slH;ey;ee;en;at7g3nIusH;ti0;es;ie;aWdiTelMrH;eJiH;anMenH;a,e,ne;an0;na;!aLeKiIyH;nn;a,n1;a,e;!ne;!iH;de;e,lDsH;on;yn;!lH;i9yn;ne;aKbIiHrL;!e,gaK;ey,i6y;!e;gaH;il;dKliyJradhIs7;ha;ya;ah;a,ya",
+    "FirstName": "true¦aTblair,cQdOfrancoZgabMhinaLilya,jHkClBm6ni4quinn,re3s0;h0umit,yd;ay,e0iloh;a,lby;g9ne;co,ko0;!s;a1el0ina,org6;!okuhF;ds,naia,r1tt0xiB;i,y;ion,lo;ashawn,eif,uca;a3e1ir0rM;an;lsFn0rry;dall,yat5;i,sD;a0essIie,ude;i1m0;ie,mG;me;ta;rie0y;le;arcy,ev0;an,on;as1h0;arl8eyenne;ey,sidy;drien,kira,l4nd1ubr0vi;ey;i,r0;a,e0;a,y;ex2f1o0;is;ie;ei,is",
+    "LastName": "true¦0:96;1:8Q;2:90;3:8Y;4:8R;5:8I;6:8G;7:8L;8:6N;9:6D;a8Sb7Oc6Nd62e5Wf5Jg4Xh4Fi4Cj45k3Ml37m2Cn23o1Vp1Hquispe,r0Ys0At02vWwMxLyDzA;hAimmerm4L;aAou,u;ng,o;aEeun71iBoAun;koyama,shida;!lA;diAmaz;rim,z;maAng;da,g3Omoto,sAza9;a9hita;iao,u;aFeDiBoAright,u;jcik,lff,ng;lAmm0nkl0sniews9;ki8Hliams25s3;bAiss,lt0;b,er,st0;age,gn0lBtA;anabe,s3;k0sh,tA;ers,on;aCesel6RiAogt;dal,llalAss0valdi;ba,obos;lBn dArgas;en b4Gijk,yk;enzuela,verde;aGeix18hDi1j7oCrBsui,urA;c1n0;an,emblay,ynis9;lstoy,m5rr2th;atch0ill,oA;mArlacius;ps3s3;kah7Anaka,te,var2;aSchNeMhKiImGoEtBuAvoboda,zabo;bot5lliv1zu9;aBeAoica;ele,in1Pphe8vens1H;l7rm0;sa,to,uA;ng,sa;itAyth;!h;lva,mmo8nArbu;at6clair,gh;aAehu,imizu;la,rma;gu6infeld,oh,pulveda,rrano;evi4iltz,miBneid0roed0uAwarz;bert,lz;dBtA;!t,z;!t;h7ito,ka3AlDnAr5sa9to,unders;dBtAz;ana,e,os;b3Kers;as,o;aPeMiJoDuByA;a4oo,u;bio,iz,sA;so,u;bEcha,drigu2gers,jas,mDosevelt,sCtBux,wA;e,li4;ari,h;enb3Bsi;ano,ero;erts0Ni6Z;beiro,cBes,vAzzo;as,e6;ci,hards0K;ag1es,iBut0yA;es,nolds;s,t0;dBmAv4K;os;ic,u;aLeIhGiDoCrAut7;asad,ifti,ochazA;ka;p23rti58well;cBero,nA;as,to;asso,hl0;aAillips;k,m,n4P;a6PeteWna,rAters04;eAic,ki8;i6ra,tz;h66k,rk0tA;el,te6L;bGconnor,g1RlDneill,rBsborne,we8zA;demir,turk;ellana,tAwell;ega,iz;iAs3;vAynyk;ei6;aIrien;aFeEiDoAun2ym1;rBvAwak;ak,otn4I;odahl,ris;cholsNemi,kol5x3;ils3mec;gy,kaAray1sh,varro;jiAmu6shiA;ma;aXcUePiOoFuByeA;rs;lCnBrAssolini;ati,pTray;oz,te3R;d0l0;h1lHnGore,rBsAzart;er,s;aDeCiBrisAt3;!on;!n0C;au,i6no,tti;!l2;roe,tgomery;ina,l0;crachi,ll0;hmeti,iDjia,lBnd2rci0ssiAyer1J;!er;nAo;yk;er,j0;cartBlA;aughl7e1;hy;drigal,eda,i0jerus,kela,mani,nFrCtByA;er,r;ei,ic,su11th5C;iAqu2roqu7ti8;ani,c,nA;!o;cini,n;aNeIiFoDuByA;!nch;k5nAo;d,gu;mbarAp2vr5we;di;!nAu,yanage;coln,dA;b11holm,strom;feChm0Fitn0kaBn7rAwis;oy;!j;bvAvA;re;ine,mmy,ng,u,voie,ws3;aNeMh1iKlIoFrDuBvar1woA;k,n;ce6marA;!a;aAem0ishna,yeziu;m0sniqi,us2F;bay3Rch,vaAwals9;cAl;!ic,s;e7uiveA;rt;eff0kAl5mu6;uchi;ll0nnedy;hn,llDmins9ne,pBstrati,to,ur,yA;a,s0;l1oA;or;oe;aEenDha4oBuA;ng,r5;hnsAn2u4;on,t3;ki8nings;cAnsse8;ks3obs;glesias,keda,l07noTonBshikAto,vanou;awa;escu;aJeIiHjaltal7oCuA;!aAb0gh2ynh;m1ng;a4dz5fCjgaard,k,lBpIrAwe,xha;ak,vat;m2t;er,fm2WmA;ann;ggi8tchcock;ikkila,mingway,nde3Rrre6ss;dz5gen,qGrFsDuCwByA;ashi,es;ki8;gen,ng;ani,hiA;moto;di4p0ris,t;ue;aNeorgMheorghe,iLjonKoFrDuAw3;errAo,zm1;a,eA;ro;ayli4eene,g5iffithAub0;!s;ldCm2nBodA;e,m1;calv2zal2;bAs02;erg;aj,i;bs3l,ordaH;ieva;gnGlDmaCndhi,o,rAshi,uthi0;cAdn0za;ia;ge;eaBlA;agh0i,o;no;e,on;aLerIiFjeldsted,lEoCrBuA;chs,ent2jita,ll0;eem1iedm1;ntaArt7urni0wl0;na;emi4or2;sBtzgeraA;ld;ch0h0;nand2rA;arAei6;a,i;b0rrell;dDinsCsAva8;cobar,pAtrada;inoza,osiJ;te7;er,is3warA;ds;aQeJiHjurhuGoEriscoll,uBvorA;ak;arte,boBmitru,nn,rAtta;and,ic;is;g1he0DtA;to;us;aAcki1Wssanayake,x3;s,z; CbnaBlAmir,rvishi,vi,w1;gado,ic;th;bo0groot,jo4lBsilAvri2;va;a cruz,e3uA;ca;hl,mcevs9nBtta,viA;ds3es,s;iels,kula;ki;a03eYhLiobKlarkJoCrAunningham;awford,ivAuz;elli;hen,lEntDoCrAsta,x;byn,reA;a,ia;ke,p0;i,reras;em1li8;ns;!e;anu;aGeEiu,oAu4we;i,ng,p6uBwAy;!dB;dAng;huD;!n,onAu4;!g;kDnCpm1ttBudhA;ry;erjee,o0O;!d,g;ma,raboA;rty;bDlZng5rA;eghetBnA;a,y;ti;an,otari;cer2lder3mpbeFrCstAvadiX;iAro;llo;doBr,t0uAvalho;so;so,zo;ll;a00eOhLiKlJoHrEuCyA;rFtyA;qi;chan1rA;ke;iem,oAyant;oks,wA;ne;nFruya,su,uchaAyko,z5;rd;anco,ondal;ancLdMshwas;aZoAuiy1;umAwmA;ik;ckJethovIgu,ktGnnOrA;gCisBnascoA;ni;ha;er,mA;anA;!n;asA;hi;en;er,hA;am;b5ch,hKiley,kk0ldw7nFrBshAt2u0;ir;bCnBtlAua;ett;es,i0;ieSosa;dAik;a6yoA;padhyA;ay;ra;k,ng;ic;bbYcosXdVgSkhtTlPnJrFsl1tDyA;aBd7;in;la;chis3kiA;ns3;aCmstro4sl1;an;ng;ujo,ya;dBsaA;ri;eBrA;ews;rs3;on;meiBv2;es;da;arwBuilA;ar;al;ams,l0;er;ta;as",
+    "MaleName": "true¦0:GJ;1:FD;2:DD;3:G3;4:D0;5:G9;6:CJ;7:F5;8:EB;9:BL;A:FZ;B:FR;aEQbDMcC9dB5eACf9Lg8Lh7Wi7Kj6Ik63l5Dm40n3Mo3Dp2Zqu2Xr22s1Bt0Pu0Mv0AwRxavi2yHzC;aCor0;cChid,karia,nAC;!hDkC;!ary;!ar72ery;aIevgenBBoEuC;en,rFBsCval;if,uf;nCsef,ussef;aCg;s,tC;an,h0;nCrosDNss08;is,nC;!ick;aPeNiDoCyatt;jciech,lfgang,odrFutR;lFnC;f8IsC;lCt1;ow;bGey,frEhelm,lC;ard,iCy;am,e,s;ed5iC;d,ed;e9ur;i,ndell,rn2sC;!l8t1;lDyC;l1ne;lDtC;!er;ace,y;aKernCXiFladDoC;jtech,lodymyr;!iC;mir,sCY;cFha0ktor,nceDrgil,vC;a0ek;!nC;t,zo;!e4Mtor;lCnce,sily;!entC;in94;lCm6Qri,sm0;riCysses;ch,k;aVeQhMiKoFrDurki,yC;!l2rone,s1;avis,eCist0oy,um0;ntCFvor,y;bFdAImCny;!asDmC;aso,ie,y;!z;ias,y;mCt6;!my,othy;adEeoDiago,omC;!as;!dor8N;!de6;dFrC;ence,rC;ance,eCy;ll,nce;!dy;dgh,ha,iCnn2req,tsuki;chi,ka;aXcotVeShOiLlobod0oKpenc2tEurDvenA0yCzym1;ed,lvest2;aj,esh;anFeDuC;!a9;fan15phE6vCwa9;e6Xie;!islaCl8;v,w;lom1rBuleymane;dDgmund,lCm1yabonga;as,vio;!dhartha,n8;aEeClomo;lCrm0;d1t1;hid,ne,qu1Hun,wn,yne;aDbastiDUkou,lim,pp,rgCth,ymour;e1Bio;m6n;!tC;!ie,y;eed,lFmEnCqib,toshi,ul;dCjay,tino;eep,ro;!iAHkelo,mBQu4;!vatore;aZeUhett,iRoGuDyC;an,ou;b8WdDf6pe9ssC;!elDX;ol00y;an,bLcco,dJel,geIh0lHmGnEry,sDyC;!ce;ario,coe,s;!aCnBG;ld,n;an,eo;a72f;lio,r;e38g2n8olfo,riC;go;bB9eCZ;cCl8;ardo,c7Th4WkCo;!ey,ie,y;cFece,gDid,ubByCza;ansh,n05;gie,iC;nald,s;ep;chid,fa4hHin2jesh,lGmFndEoHpha4sDul,wiri,yC;an,mond;had,m6;alD9olph;iro,on;f,ph;ul;e90inC;cy,t1;aNeKhilIiErCyoF;akash,eC;m,st1;eDoC;tr;rre,tC;er,ro;!ipClip;!p6I;dro,rcy,tC;ar,e98rC;!o7;blo,draig,olo,scal,tri5RulCv86;!ie,o;ctavio,i2lHmGndrej,rFsDtCumAwB;is,to;ama,cAkAm0vCwald;aldo;i,vR;ar,er;aDeksandr,ivC;er,i2;f,v;atNeLguyBiFoC;aDel,l0rC;be9m0;h,m;cFels,g4ilo,kDlC;es,s;!hil,las,olaC;!i,y;hCkColas;olas;al,d,il,ls1vC;ille;e,hanC;!a4i4;aXeUiLoGuDyC;les,r1;hamDrad,staC;fa,pha;ed,mG;dibo,e,hamEises,ntDritz,sCussa;es,he;e,y;ad,ed,mC;ad,ed;cFgu4hai,kElDnato,tchC;!ell;house,o7t1;aere,eBPhail,olaj;ah,hDkC;!ey,y;aDeC;al,l;el,l;hDlv3rC;le,rill,v4M;di,met;ay0c00gn6hWjd,ksim,lTmadZnSrKsXtDuric7OxC;imilB6well;eHhEias,tCus,yas;!eo,hCia7;ew,ias;eDiC;as,eu,s;us,w;j,o;cHiGkFlEquis,shall,tCv3;iCy;!m,n;in,on;el,o7us;ano,o7us;!elCin,o7us;!l5o;fred,ish,ny,u4;acDcoCik;lm;hy;amDdi,esh,mC;oud;adCmad;ou;aulCiej;ay;aXePiNloyd,oJuDyC;le,nd1;cFdEiDkCth2uk;a7e;gi,s,z;ovic,vig,wig;!as,iC;ano,en;g0nnie,renEuCvro,well;!iC;e,s;!zo;am,n6oC;n4r;a9Kevi,land,nHoFst2thaEvC;eCi;nte;bo;nCpold;!a7Sel,id;!nC;a9y;mEnd1rDszlo,urenCwr6C;ce,t;ry,s;ar,be9ont;aMeHhalGiEla6onrad,rCu5Jyle;istCzysztof;i0oph2;er0ngsl8p,rC;il9Vk;ed,id;en0iFnCrmit,v4R;!dDnCt1;eth,y;rick;r,th;cp2mErDspAuC;ri;im,l;al,il;a03eXiVoFuC;an,lCst3;en,iC;an,en,o,us;aQeOhKnIrGsDzC;ef;eDhCiah,ue;!ua;!f,ph;dCge;i,on;!aCny;h,s,th6E;anDnC;!ath6Cie,n6U;!nC;!es;!l,sCy;ph;o,qu3;an,mC;!i,m6N;d,ffFns,rCs6;ald,emDmaine,oCry;me,nimo;iah,y;!ery,rC;ey,y;cKdBkImHrEsDvi2yC;dBs1;on,p2;ed,oDrCvis;ett,od;d,s5W;al,es5Ris1;a,e,oCub;b,v;ob,ques;aRbLgKke4Xlija,onut,rIsEtCv0;ai,suC;ki;aDha0iah,maCsac;el,il;ac,iaC;h,s;a,vinCw3;!g;nacio,or;ai,rahC;im;aReLoIuC;be9gGmFsC;eyDsC;a3e3;in,n;berto;h,o;m2raDsse3wC;ard,ie;c45tio;ath,ctor,iGnDrC;be9man07;drik,rC;iCy2I;!k,que;n0Ptor;bJlImza,nHo,rEsDyC;ato,dB;an,s0;lDold,r2DuCv8;hito,ki,to;an,ey;k,s;!im;ib;a07eZiUlenToQrMuCyorgy;iHnFsC;!taC;f,vC;!e,o;nAtC;er,h2;do,lC;herDlC;auCerP;me;aEegCov2;!g,orC;!io,y;dy,ham;dfr8nzalo,rDttfC;ried;an,d45;!n;acoFlDno,oCuseppe;rgi5vanni;be6Aes,lC;es;mo;oFrC;aDhard,rCt;it,y;ld,rd5;ffErgC;!e7iCy;!os;!r8;bElBrCv3;eCland,r4Dth,y;th;e,ri4;aXeSiQlOorrest,rCyodor;aHedFiC;edDtC;s,z;rich;!d40eri10riC;ck,k;nCs2;cEkC;ie,lC;in,yn;esLisC;!co,zek;etch2oC;ri0yd;d4lConn;ip;deriFliEng,rC;dinaCg6nando;nd5;pe,x;co;bCdi,hd;iEriC;ce,zC;io;an,en,o;benez2dYfrXit0lSmLnIo3rEsteb0th0ugenDvCzra;an,erett,geny;!e;iDnCrol,v3w3;est5ie,st;cCk;!h,k;och,riCzo;co,qC;ue;aHerGiDmC;aGett;lCrh0;!iC;ano,o,s;s1y;nu4;be9d1iEliDm2t1viCwood;n,s;ot2As;!as,jah,ot,sC;ha;a3en;!dGgAmFoDua2PwC;a2Oin;arC;do;oZuZ;ie;a04eTiOmitrNoFrag0uEwDylC;an,l0;ayne,ight;ane,dl8nc0st3;minFnDri0ugCvydGyle;!lF;!ald,nCov0;ell,ie,y;go,iDykC;as;cCk;!k;i,y;armuFetDll1mitri7neCon,rk;sh;er,mAriC;ch;id;andLepak,j0lbe9metri6nIon,rGsEvDwCxt2;ayne,ey;en,in;hawn,moC;nd;ek,riC;ck;is,nC;is,y;rt;re;an,le,mKnIrEvC;e,iC;!d;en,iEnell,rCyl;eCin,yl;l3Zn;n,o,us;!iCny;el,lo;iCon;an,en,on;a0He0Eh04iar0lSoKrFuDyrC;il,us;rtC;!is;aFistC;iaDobC;al;no;ig;dy,lInErC;ey,neliCy;s,us;nEor,rDstaC;nt3;ad;or;by,e,in,l3t1;aHeEiCyde;fCnt,ve;ford,t1;menDt6;us;s,t;rFuDyC;!t1;dCs;e,io;enC;ce;aHeGrisC;!toC;phCs;!eC;!r;st2t;d,rCs;b4leC;s,y;el;cDdrCsA;ic;il;lHmFrC;ey,lDroCy;ll;!o7t1;er1iC;lo;!eb,v3;a06eWilVjorn,laUoSrEuCyr1;ddy,rtKst2;er;aKeFiEuDyC;an,ce,on;ce,no;an,ce;nDtC;!t;dDtC;!on;an,on;dFnC;dDisC;lav;en,on;!foLl8y;bby,gd0rCyd;is;ine,ke;al,lK;nIrC;at,nEtC;!raC;m,nd;aDhaCie;rd;rd5;!iDjam3nCs1;ie,y;to;kaMlazs,nHrC;n8rDtC;!holomew;eCy;tt;ey;dCeD;ar,iC;le;ar1Hb18d11fonso,gust3hm0Xi0Ul07m05nRrGsaFugustEveDyCziz;a0kh0;ry;o,us;hi;ata,chiKiJjun,mHnEon,tCy0;em,hCie,ur5;ur;aDoC;!ld;ud,v;aCin;an,nd5;!el,ki;baCe;ld;aMdHgel5tCwA;hoFoC;iDnC;!i5y;ne;ny;er7rCy;eDzC;ej;!as,i,j,s,w;!s;s,tolC;iCy;!y;ar,iCmAos;ne,r,t;aVbSdBeJfHiGl00onFphonsEt1vC;aPin;on;e,o;so,zo;!sR;!onYrC;ed;c,jaHksFssaHxC;!andC;er,rC;e,os,u;andCei;ar,er,r;ndC;ro;en;eDrecC;ht;rt5;dd3in,n,sC;taC;ir;dDmA;ar;an,en;ad,eC;d,t;in;so;aGi,olErDvC;ik;ian5;f5ph;!o;mCn;!a;dGeFraDuC;!bakr;hCm;am;!l;allEel,oulaye,ulC;!lDrahm0;an;ah;av,on",
+    "Person": "true¦0:1Q;a21b1Tc1Hd1Ae14f11g0Zh0Ni0Mj0Jk0Gl0Dm07n04o03pYrOsItCusain bolt,v9w4xzibit,y1;anni,oko on2uji,v1;an,es;en,o;a3ednesday adams,i2o1;lfram,ode;ll ferrell,z khalifa;lt disney,r1;hol,ren;a2i1oltaire;n diesel,rginia wo12;lentino rossi,n gogh;a4h3i2ripp,u1yra banks;lXpac shakur;mba03pper gore;eresa may,or;kashi,t1ylor;um,yana;a4carlett johanss0h3i2lobodan milosevic,noop dogg,ocrates,pider1uperman,wami; man,man;egfried,nbad;akespeare,erlock holmes,ia labeouf;ddam hussain,nt1;a claus,ig8;a9e5i4o2u1za;mi,paul;bin hood,d stew12nald1thko;inho,o;hanna,ngo starr,valdo;ese witherspo0i1mbrandt;ll2nh1;old;ey,y;chmaninoff,ffi,iIshid,y romano;a4e3i2lato,o1uff daddy;cahontas,e;lar,per;le,rX;lmer,ris hilt0;leg,prah winfrey,ra;a2e1iles crane,ostradamus; yo,l5ttie,wmL;pole0s;a5e4i2o1ubarek;by,liere,net,rrissey;randa ju1tt romney;ly;rlin,ssia9;cklemore,rkov,s0ta hari,ya angelou;ady gaga,e1iberace,u;bron james,ch wale1e;sa;anye west,e2iefer suther1obe bryant;land;ats,sha;a2effers0fk,k rowling,rr tolki1;en;ck the ripper,waharlal nehru,y z;liSnez;a7e6i4u1;lk hog2mphrey1saZ;! bog03;an;l1tler;de;dwig,nry 3;ile selassFlle ber4m3rrison1;! 1;ford;id,mond;ry;ast0iannis,o1;odwNtye;ergus0lorence nightingale,r1;an1ederic chopL;s,z;ff5m2nya,ustaTzeki1;el;eril lagasse,i1;le zatop1nem;ek;ie;a5e3i1rake;ck w1ego maradoB;olf;g1mi lovaLnzel washingt0;as;l1nGrth vadO;ai lKt0;a7h4lint0o1thulhu;n1olio;an,fuci1;us;aucIop2ristian baKy1;na;in;millo,ptain beefhe4r1;dinal wols2s0;on;ey;art;a6e3hatt,ing crosby,oFro1;ck,n1;te;ck,nazir bhut2rtil,yon1;ce;to;nksy,rack ob1;ama;l 6r3shton kutch2vril lavig9yn ra1;nd;er;chimed2istot1;le;es;capo3go2paci1;no;re;ne"
+  };
+
   // generated in ./lib/lexicon
   var lexData = {
     "Conjunction": "true¦:e4in,o3s0u,y;a1e0;cnotne,up;m,rtneim;!dnauc,moc,nis,rep;!uq0;!nua,rop",
-    "Determiner": "true¦a8c7e4lAmuchAning2otrDpocAsuEt1un0variB;!aDos;ant8odB;un0ún;a,o;l,s0;a8e,os,t0;a7e,os;ada,ualquier;lg3mb2quel0;!l0;a3os;as,os;un0ún;a0o0;!s",
-    "Preposition": "true¦:aFe2n0otpecxe,rop,sart;e,is,oc0úges;! odreuca A;d2r1tna0;!idem,rud;bos,t9;! 0s6;a6etn4o2r1s0;etna,ámeda;asep a,odeder1;dal 0jab2rtn2;la;al0e9;ed;crec,mic0reuf;ne;! 2ic1r0ts1;ap,t3;ah;etne2ot0;cepser 0nuj;noc;rf",
+    "Expression": "true¦a3cha2e1felicidades,gracias,hola,o0perdón,uy;h,jalá;h,nhorabuena;o,u;diós,y",
+    "Date": "true¦a0hoy,pasado mañana;nt0y1;eay0i0;er",
+    "Determiner": "true¦a8bastantes,c7demasiadAe4lAmuchAning2otrDpocAsuEt1un0variB;!aDos;ant8odB;un0ún;a,o;l,s0;a8e,os,t0;a7e,os;ada,ualquier;lg3mb2quel0;!l0;a3os;as,os;un0ún;a0o0;!s",
+    "Preposition": "true¦:a8e2n0otpecxe,rop,sart;e,is,oc0úges;! odreuca 4;d2r1tna0;!idem,rud;bos,tne;! 1s0;ed;e6odal la,rasep a;! 2ic1r0ts1;ap,t3;ah;e2ot0;cepser 0nuj;noc;tnerf",
     "Pronoun": "true¦cuEdonde,eBleDm9n4quien,s3t2ustedFv1yo,é0;l,ste;oso5u3;e,i,uy9ú;e,uy8í;os1u0;estr6;!o0;tr0;as,os;e,í0;!a2o2;ll0sto;a0o0;!s;al0yo;!es",
-    "Adverb": "true¦:!1:#$%&()*+-./<:ne,ce,is,ed,se,rt,na,ni,re,oc,at,pm;a1KeM%ac,lam,nKoA-ya,s4y3zev alIá1í0;ha,l1sa,uqa;l0z4;la;oh,um;a#pa,e4o3á0éups&;m1)a,z0;iuq;!aj,&a;jel,#m4;cnot#5t*;cop8d6g5hcum,ira)n. le4jaba,l3msim%a,)#d,sulc+,t0;*0(upus3;t0uc;! ol1;<eje0ós; rZ;eul,la;a%am&,rob0; a;! a .Vm/;/,eib,ua,éi0úa;bm/,$r;dr/,hco*,r<e%,tn0;a0Sem0;aTeHl3núm.,r0;alu1oi-t0;*,sO;citrCpN;a0icáf;col,er,ic9mro8n5pic+rp,r3t2u0;darg,gi,*,su,t0;ca,ibah,#ve;#madnBot;e0utan;#g,til;i1oi0;cida),saco;f,giro;f,n;ep(,i1#(,r0;ap;fo,+;l6t0;n1-0;uf;/7e0;i0rapa,u$rf;c0d#p&O;er,ifH;b0<%;a1%0;op;boXr&i0ton;snF;ciUdQenátlum%,h$PiMlos,rIsi$VtAu9v0;eun,i0;s5t0;a1$ps3i+f0;&;cifingZl1)si+m0;da;er;e0ulcL;c2rgoM;gitP+tn4;aidem6c4e2la,n1(up0;us;el,ujn1;l<0rcn0;.;aDe0i9;f-p,rid;+;a2eg1u0;ges,p;il;lc,r;l<a,po8ra0ve8;($n,tiroy0;am;)6;am0ipár,nufo4;e)1ixor0;pa;xe;fí$p1lbúp,móno$,nú,pít,rótsih,sáb,tcá0;rp;(;l&0tsab;!a;*;/;birra,c-c,didem *rg3eníl3ic#u$sn.3r0y,ívadot;e0oha;iuq0uf;%; #",
-    "Ordinal": "true¦:!1:#:misé;a#nQo0;dnugesNmi4nevon6re2t1vatco0;!m6;niuq4rauc1xes4;cret0mirpK;! o#giv,om3;cédHsé3t0;pés0és;!om0;iced;g6lim3nGtne0;c1gni0;nArd9tp8uq;!i2ud,x7;!ort7s0;e0od;rt;a1i8ni0o0;tco;n3rd2u0x1;cniuq,tp0;es;auc;on;!nu,oud;! o#gi0;rt,v;ollim",
-    "Cardinal": "true¦:atnPeGlFnEoAs0zL;e7i6o0értiCódiC;d,tnei0;c0niL;e2o1s0;eLiPod;hQrtP;tNvL;es,ésiB;nolli0rt;b,m;cnic1hco7nu1r0tneI;ec,tauc0;!i0;tn6;eEóll0;im;c5t0veun1;eis0n2;!i0;c1tn0;iev;eid;e3n0od,rotac;i0o;uq;e1ie0;rt;h4r3s2t2ucn1v0;on;ic;es;auc;co",
-    "Unit": "true¦bHceFeDfahrenheitIgBhertz,jouleIk8liGm6p4terEy2z1°0µs;c,f,n;b,e1;b,o0;ttA;e0ouceD;rcent,t8;eg7il0³,è9;eAlili8;elvin9ilo1m0;!/h,s;!b6gr1mètre,s;ig2r0;amme5;b,x0;ab2;lsius,ntimè0;tre1;yte0;!s",
+    "Adverb": "true¦:!1:#$%&()*+-./<=>?:ne,is,ed,ce,ro,er,rt,ni,se,rp,na,oc,at,ic,si;a1ReT$ac,lam,nRo9(d%)8s2yLzev alPá1í0;ha,l7sa,uqa;l6z2;a#pa,e4o3á0éuH;m1*Dz0;iuq;!aj,%a;jel,#m6;cnot#Bt/;la;copGdEgChcBi8jab7l6m?m$a,n5*n1Esulc+,t0;i3n0-upus8;a0o.;t0uc;! ol5;ca5n0tno.,uge8;a.met;pmeje2ós;a,%;ca1ra*n< le0; (p;ps%;um;e0la;ul;a$am%,(b0; a;! a <Wm=;=,eib,ua,éi0úa;bm=,&r;dr=,hco/,.me$,tn0;a0Se0;m0rf#;aTeHl3núm<,r0;alu1oiret0;/,sO;citrCpN;a0>áf;col,),>9m(8n5p>+.,r3t2u0;darg,gi,/,su,t0;ca,ibah,#ve;#madnBot;e0utan;#g,til;i1oi0;cida*,saco;f,gi(;f,n;ep-,i1#-,r0;ap;fo,+;l6t0;n1re0;uf;=7e0;i0raZu&rf;c0d#p%N;),ifG;b0pm$;a1$0;op;boWr%i0ton;snE;ciTdPenátlum$,h&OiLlos,rH?&Ut9u8v0;eun,i0;s4t0;a0&ps2i+fZ;cifing$,l1*?+m0;da;);e0ulcL;c2rgoM;gitP+tn4;aidem6c4e2la,n1-up0;us;el,ujn1;lpm0rcn0;<;aDe0i9;frep,rid;+;a2eg1u0;ges,p;il;lc,r;lpma,po8ra0ve8;-&n,ti(y0;am;*6;am0ipár,nufo4;)t1ixor0;pa;xe;fí&p1lbúp,móno&,nú,pít,rót?h,sáb,tcá0;.;-;l0tsab;%8;/;=;birra,c9di7eníl 8>#u&sn< 8m>8r2?.1ti0y,ívadot;(2uq8;%;e1o0;ha;iuq1uf0;!a;$;dem /rg 0uges0;#;rec",
+    "Ordinal": "true¦:!1:#:misé;a#nQo0;dnugesNmi4nevon6re2t1vatco0;!m6;niuq4rauc1xes4;cret0mirpK;! o#giv,om3;cédHsé3t0;pés0és;!om0;iced;g7lim4nGtne0;c2gni0;nArd9t0uq;co,p7;!i2ud,x6;!ort6s0;e0od;rt;a0i7otco;n3rd2u0x1;cniuq,tp0;es;auc;on;!nu,oud;! o#gi0;rt,v;ollim",
+    "Cardinal": "true¦:atnPeGlim,nDo9s0zL;e7i6o0értiBódiB;d,tnei0;c0niL;e2o1s0;eLiPod;hQrtP;tNvL;es,ésiB;no5rt;cnic1hco8nu1r0tneJ;ec,tauc0;!i0;tn7;eFó0;lli0;b,m;c5t0veun1;eis0n2;!i0;c1tn0;iev;eid;e3n0od,rotac;i0o;uq;e1ie0;rt;h4r3s2t2ucn1v0;on;ic;es;auc;co",
+    "Unit": "true¦bLceIeGfahrenheitMgEhertz,jouleMkAl9m6p4terHy2z1°0µs;c,f,n;b,e1;b,o0;ttD;e0ulgadaH;rcent,tB;e1il0³;il1laE;g8tB;itA;elvinBil1m0;!/h,s;o0ó6;!b7gr1s;ig2r0;amo6;b,x0;ab3;lsius,ntí0;met0;ro1;yte0;!s",
     "Month": "true¦:erb5lirba,o0;i2re1tsoga,y0zr0;am;ne,rbef;l0n0;uj;mei0utco;cid,tpes,von",
-    "WeekDay": "true¦domingo,juev1lun1m0sábado,viern1;art0iércol0;es",
+    "WeekDay": "true¦domingo2juev1lun1m0sábado2viern1;art0iércol0;es;!s",
     "Copula": "true¦eAfu5s0érE;e2i1o0;is,mPn,y;do,endo;a0d,rJáis;!mMn,s;e1i0ér8;!mKsC;!r0;a0on;is,n,s;rHs0;!t0;a9emEoy,uv2á0éG;!b0is,n,s;amC;e,i0o;e3mAs2é0;r0sem9;am8em8;te5;r0se8;a7e7on;ba6do,m4r0;em3á2é1ía0;!is,m2n,s;!is;!n,s;os;a0es;!is,n,s",
     "Auxiliary": "true¦h0;a3e2ub0;e,i0o;eron,mAste8;!m9;!b2n,s,y0;a0á2;!m6n,s;er,r1é0ía2;is;em3á2é1ía0;!is,m2n,s;!is;!n,s;os",
     "Modal": "true¦:aCe6n5o4s0és;aBe5i1om0;aAe1;a9é0;b7dBlos,re4;b9d5l4r2;a6e0;b4d3l2r0;ei0;uq;eus;eup;as,ed;ír0;d1eb0;ed;op",
-    "Infinitive": "true¦:!1:#$%&()*+./<=>?@[]^_`~:er,ne,xe,ed,oc,ni,la,se,ro,us,na,id,ba,ar,sa,om,re,me,ma,da,uq;0:UN;1:UZ;2:V8;3:UO;4:QR;5:V7;6:TV;7:SM;8:U5;9:UF;A:UI;B:VD;C:TW;D:RQ;E:UC;F:T1;G:V3;H:US;I:TS;J:V6;esrVHon[,rKtimov;a60e2TiRopMíKôp;#Ko;!f,nI;eNmMo3WsL/K%;!+2;=,<C;i,(U3;d,rP2;!a2Ib2Cc26d1Sg1El19m14n10p0Xr0Jssot,t01uPvNzudMñKügH;eKurg;r,t;aCe27nFor26;!iv2Vo2]Kuo;h,s,t9;birtQPgSh,lO)mGCq.t%,rLssop,titsK;bBeOYnM/;!f/u,tsK;bo,&,nK;i,(4;cMfL=,oK;p,ve;!a,);nF%;esL)tK;s8%;!n0o2rAso2;aZcelf5eXimVnSrPsLucK;),]p5s8;evMiK;sK%I5;a,bBeOJnFrA@;!#,);apLevKuc;`,#,=,nF;!#,mF;a5SeK;m7sK;!e2n0+2;`,eLS=,o,rAsK;aC<C;lf5pKrr1;#,m0;bKl;!&,m0;!ap,bVdup,eRfBgen1i~QoOpNrKtun;os,uK;>,cK;#,n0o,sPU;muc,/;lKm;f,(;`,);`,fLgKhDXs9~5;!=,),/;!a,eK=,nFo2rSFsPN;d9rMQ;a4(7EucK;!$,sP;luc6murrLsK;&,uc;et9i;ab,evMifL]GQuK;!#,p;&4;!e2n0rS5;eJRiL.d,/K;!a,#MFn0@;d5rK%;=,pK;eNGmFo,/,%;aNepMoLpK;mucPY/;>,g3m1p;#,%;f,sEW;aWeViSnPrLuK;f,r;eK/4;mLvK;=,n0;bBe,/;iKu;f,rKtQA;f9ts5;d5lLrK%;e,=4r0;fOX(;le,rFN;!#,(,rRH;aVeSiPnMolpCKuK;alEca19lK;a,e,i7;ap%,#,icsNuK;fKh;!=,nF;cLl0sKv8;#LL;&,)G9;m,pLrgK;a,#,o2;!mi7s1%;/KvECña;=,rAs8;&Orap6uK;dKl;a1YeLnForK;p4t9;d,r,s;!?RSe2lD$b;e3SiKmucB/;cNhM),o2rcsK%;eK),/;!d,#;o2%;#,rA;c,rtLsK;!+DR;!a,bBnHRs8%;a2Ob2Kc1Pd17e16g13h10jet,l0Xm0Un0Mo0Lpmor0Jr0Ds0Bt04ug],vQ%m,zKñat;aL=K(;!?RGe2n0;fLrK;p,t;!#,sK;&,itas;!aWeRivQloNoLrK;ef,os>;hc,ll,mKrp;!#,n0o2;sLvK;!eLR$7;>,#,=,s8;!#LLn0;d,rKt<;!csKp;bBeLnK;aCi;!d,#,rp;ce2#,h;!abPbo,eLn07]vKsB;!bB#,nFrA;d,mLrK;!r1t3;!bB#,oK;cOKrpJVs;!a,&,m0;!oK;c,t;c,e~4fIrK;aNoK;cKm;!eL6nFoKrA+;!s;b,v;!rK;et9(;d,m,rDQ;etOopK;!#,mMoLrPJsK/,%;=,op;!rp;i,(7;!bo,eLnKsI;am,(;d,r58;al,eK(;g,rKt;p6t;!av,eLoK;!d,mPKs;p5r;c$Ll(K;!a,#,$,+;!e2;eL<rK(AF]^;!>,tN1;le,r,to2;l,rc,sop,vo2;eYnLop,rK;a,ep,[;eLoK;c6psD0;cR#pQfPpNrLtKv4;!a,e2$,+,%;!pK;!a4mMNrI;&,sK;&,/;&,o;a,#,mMJrB;a4$,sK;aK&,<C;!rt;cKf;!a,ca,e2n0orKrOJ/,%;p,t5;a0DeR$QoPrNsK;an4eK;d,$vuj5rK;cOQolf;e6LotK;!n0s8;c,nA8;trAvDJ;d03fMHh02jHRlZmYnWo`,p.t3rNtM~K;aKir3+,uol3;!lf3rf3;!eEnoG._,@>4;aQc,doEePfo,ga^,oN.>,uK;csLdKf3;a_,$;bo,e,o;lf,vK;af,*;fo,m,p;c,lc6pK;!aDJm0;amKeOY.f;a,rA;eK9.`;aLbKebKlLX[a;at68;f,t.f,ve2;lH8nG2;aKebo7<l1C;p,rga7;fsitas,hD9lpHLn4y;aMeK_l,.s>;bIYcKd;#,n0rA;c,s;c4rtK;!a,n0s8%;bOEcLPdKGeJ9fJ2gHXhGTiFDjEVlD8mCNnAPoAEp9Yr78s69t2Xu2Jv21x1Vy1Tz01çPñK;aMeKos,uG;pmMFsK;=,$;b,d,g3pmoGrtK;$7%;aTeSiR*QnMoLrKulI;afs8of4;b6c,`,m*,rt;aKugab;c*,d,lKva;!abK;!?NZ;c,#;!drG7ta;mFDpoCr&3;c,d._,e_,gL8rK;abGU>,t;a17e14iP*4nNoM.LuK;ac3rc;f4m*;b6g,llIrts1;aKem0ogr6T;c*,ifa,l4va;!?3c.%,dnufo2l07m04nXrQtLvaK;rc6/;aNeL<Konpih,._,uab;rag;fo2rKt)s;cn0;b,f3motua,pmis,rc6Zvi2;aOeMitas,oK]ta,tacic;getJ*v7^m,pav,r5HtK;in[,ua;tKvlup;c?JuJ;ili_f,luK;c=ir,g5;aPeOm&9oL]K;d[,t?fn0;l0mraLrKt)s;c)s,`p;!h;bIH_;g.4muh,rg;an8iKon(e,.finu;)m,tKxD;o,po;aSiLoKs1ucatsbo;bmis,pon[;bMga,]t6tL~JAvK;ic,[;]f,u4;aKis$s,[;snoLtK;n0+7;ps5;cZ#,gel,iXm.WnRrOtiNuLvK;ir;div=9siv,tK;a,ca;g8pJv5;ap,eLtK;$c7uen;bil,$g;aBBep,iNoK;icKsrA;aKutits9;n,r;f,grDs;f,n;cK]tD;i9os,]m0;oKsif;f,l;>c3lJHpLrK;!&3psEJ;^,oC;c,gl&a,hc5lL$_,rKv;>,fs8t;$,pK;a,^5s1;aKoE;lsIrbBs3;aOeNiLuK;orfa,p;aK&,fJPl;b1Xc3;d9<;l5rg3;aXeUiP*s,oMrKuol;esKuc;bo,#F8n0;c6nLrpKs1;!a,#,m0;#,i,);hcHrNtMuKva4;!qK;ra,+;aABcaABluc,nD9[;&,p;lKn;!e,lK;!e7Nn0;cMl,rK;gJ6tK;!$,s1;!os,+,%;cVd?g,gSjej,*veJA_,nQq&a,s,tK;a93cNeMiLnKuO;eGop;>h,s;fe,prA;aDMefe,uK;lf;eta,iK;s9tn0;ax3iK;caEr45tKzaE;._,+ta;ave,eK;`,r;a2Oc2Le2Di1Ml1Fn0Mo0Gp0Er05sQuK;biCcOf5hc,lNm0pLrK;c5fs6R;mKs8;a,i,(;!c5;e24+;aVbo,eRiOnFoMuK;c,gKja4sAJ;!&,s8;cKg,pIF;!a,$;g5lIDps1~n0vK;a,#K;!t3;!finDl[,rLtK;!a,&,n0o2;!pEYraK;!rKF;b,fa,gLlEp,rKv1;ra,tn0;!lD;aReNoLuK;c3f,s;>,c0Afn0h%,pK%;!a,eETmFos,sGL/,%;bil,cEQlMpLsK;&,nF;a7s1;a,f;cs1pa;aKec1Lirc3o4N;c,`,r;bOcMdHSg6hlibsib,lLnHSrKv;b,f,rFO;ip,p%;apCXiK;ob,rt;!as,#;a0AeOip,oMuK;!gKj4Epa;e2rA;c7m8Ipa7rK;de_,fE9pa;b#HAc04gufa,i03*02mRrf3sPtNuLvK;#,lI)4;ga,qK;#f,+;!),sK;o,/;!a,#pKi,oE@;!a,#;aSeQiNoMrLuK;a,cod,gH;ef,ota;c,f;c,lLpa,rKv[;ep%,pmuc;a,pmuc;lpKrc9;mF/;dnuf,lK_;!g5;!c,s1;*s,.4;#Gs#G;cBT=a,j,lKp6rbe~,uga,vel;&a,p5Y;aOoNuK;cLm,pes,sK;#,nF;af,if8o;c6s,v;f,sK%;!a,#,s55;>h,c05d03eYgATliUmSpQrPsM~,vK;eK);!l;eLiK<Cop1+cen;~5v;cen,h;f,g,ri;aKice2;!c1;aCiKov;!lI1;bKcaf,m;aL&,isK;op,sop;#,h4;c4Pd,fNjMpsLrKv72;=3p6t6;#7/;a,#,/;a,$;!a7SeKua;!m,r36;!apacFD#,ilM),]Ls/K/5%;!s5;je,%;ef,os;ah;c3fa,jQlPpOrL~Kv;ap^,ite;cLpKraG;a,rH5;&,n0;+FX;&,(,pm0;bo,e,),o2/;aLeK=;fEDn82t1yo2;d5pmi,tn0;!bF5cPd,#,gOleCDmNp^,rLs1tK;n0sn0;abs1dih,tK;!#,lDn(5Z;!#H.f;$,s5;a,s5;a0De07i04l01nXoWpal0rTsMuK;!ac,>,c3Uh5oK;!p4;aOeLirKod3;]ta;cC6f07mETrKv03;et9g0TpK;a,%;!c?f,_,pK;!?tlu,#;eKucH5;ps8vK;lDn0;ca,p4rg3;aMeK;pKt;!#,m8Ms8;c7rt;ob^LupK;!mi,%;#,s1;ce2*Lp,rf,~sAvK;!a,#,orpmi,r3T;!<,rap;b,c0AfOl,pNrLvK;?ta;et9gKp%;#,),o2;!os;n0o2;!b4cM_,pLrK;ra,t30;!#B6@C;!aK;rf;a24b1Tc1Rd1Pe1Bfic65g18i12no11o0Lp0Kr0Dt01uLvK;al,il;atsYcXdWfVgTj4Ymrum,ot6pC9sStK;aQcOiCnNpJrMsLuK;rOs;im,(;ot;eva;af,urK;t+4;!f;#E$c,ualc;esKif4Oua9;!a,@;!rA;!am,nArA;!o2;#,);alodi,eUibHlifD9nSsK;aQeuOiMnL[FKuK;li,rf;[1;g5)mK;!`,/;ces,qK;es,.;c,dJ*,rH;eK($4;!c48;lImonorc,nA;aPeNip6oMuK;m6p^,sK;sB/;b,ha,j;!b,c8Ef,s,tK;a,$7;b6ga,_7n;m0os,ut6;!bYcX`,ep^,frAgWhViUjem,lSmOnNpL+@,tin[,vK;&,ra;aKr(9;ve;gi,imD8;!anMeKirE;d,mK;n0(;!e;av,l,pK;mi,%;p,]t1;c,lem,nA;a,iv4;!&,<;alC5orr0;h,s1;ap,ehc,g,mOpLtKv4;!a,#,+;!sK%;a,#,nK/;aCi,(;!`;aC1eLimK<s,ol;!e,i,);*,t)3M;bilEBc3dUgSlQmu3nOpLtKvesrA;i5*;^t,o2YsLuK;c5s;e7o2;eKic9luv,o%;g4v;eKot;ca7;!a%,iK;*,rf5;iKnop,[;l,snK;(38;aK$g3;l,~3;assDulK;!ov9;eSiQmLoK;!c4d32inDnD;eNoMuK;lsKtsoG;&,iv;n,s@;l4ms1s;lKv;!ac,i~e;lK~;ec;!cMlc9QpKs;!a,eKi~e,m0s8;d,r7Gs;$,@mK;!$7s1;aXeCiTlQmPrNs?,uK;coLhc,op,rK;ga;!e2s1;az,it%,uK;su;aGil;aEucK;!sK;&,=;cLsK~e;=,s8;et<,itK;<,rap;c6rKt;!ta;cTdRgDliel,r0sPtOvMçK;iK$>;d*_,ef]E;!eK;rbI;$,ob6O;!sK;a,#;!rK;ep,ota;e,);a1Ee17g14i0HoQrLsSuK;a,cav,t.pWy6H;ac3eMoK;bB`,tK;!#,nA1;bKt3Rvog;ih,og;>,d09f8MiMrKs,t1z?;nKo2Z;or;cSp6sLt+K%lf4;g,uBX;aco,eOiMlupL$m8olK.ts8+Ouf;ce;mi;rEvrK;epB;rpK;!mi;aUcQeOiNnL[o2pec1.po2uloK;s,veAK;as,eKuf;m,vbB;aC`,sop;lKps9;!es,(;a4eK;fLlKps9;es,(;n0rA;!lKr,t6;#K;!r0;!<>,rA;b05c03dr01eZfYgWlTmMpo,ru,sLtKurHv=a,zub;ap,s1;e@,$,@2N;!aPess8iNluc,oM]Kuli;g,tK;!&,%;d,n1;le,rcK;),s8;c4Otn0%4;cLpiK;cs8;&,);aKi.;mi,pm0;a,#,n0;p,rK;!t;aj,oK;bB(;av,oK@f;c,ic?,rtap;m0ob5;isLupK;mi,o2;a4&,n0;cOdMi*,ll4n44rKzamH;d,f,tK;$,+;acn9Kn0.K;!(;!aK$;!m*;>,fo2g40lLrg3sK;!bB;*,p;a01eZiTlSoRrN@MuK;f,h%,rHsK%;!n0;isut3lp,p;aMef3ifLofK;!e5NnFs7F;!a4n0;!*,s1;d,s,t4;ac8Qif,(;e~,m,<Or,tLxKz8;orE;igel,lu,),sK;al,eK;!bBs1;!#,s1;f@lb,g*,rK~;!c;!f8hc,lLm,rKs*b^;gorp4r1t;c65f9l;a10b0Wc0Ve0Lf0Kg7Zi0Bl06o01pZrYsiXuK;bVcSd[,gRmO<,pMtK;?gn0iKor,sop;pac4t;!iK;nDt6;e,iK.f4uG;sKt6;!=,s8;a0#,<5X;ep6iLlJ)v,rK;ic;rtDtH;at3_1;a,gel;ahc,ub;^A6oK;ca,s;b5cNf6iv,paMrLsKv;i,n0;!atnJ$7tn0;rt%;!&,s1;aMes,iKorr3C;muh,pKrb,~D;!ec;c,f,h,tK;!&,+;ab,cRfQgPmisOpNtM~LzK;uf;i<,*;$v,s1um;a,&,m0(5;a,@;iv;a,rAs1;av,so;),umJ;cnJd[4gRhQpPrNs,tLvKz;!#,in,s1;<Ko2rDut;ms1;agKt6;at;!a,orta;!<;!nK;(7;ic5+m,zem;aMmLoK;d4p;as3et;h,t3;bOc3UdAf,g5hnuEj,)Nrruc3@GtLugi,ñK;es;nuEsK;e,)7;!s@;a,^;aZePiN<rHoL.f,uK;b8p^,r]f3s;lKm,$,rH;a7fa;eKf,m,zog5;b,*;cob,d,lR<Qps1raPsOtMugaLvK;*,);g,rp;(,r0sK;?,ef;&,noG;!f,p^;lp,m,tsA;a,eKf5;p,v;bKc3g3iv,l5r($7ta;!aC#;a0Yb0Vc0Bd03f01g00hc,lVmUn[i12oTpSrOsNuMvKxif@,zav6;bo,#Ki*,$,s1un1T;>;g,q6;at<f,et+N<;aLc3UfK;$,+6A;gKr8Av;<;ic)2mil,(,+,%;b,pa;e2(3;aNiLpK;_;cnKxua;(4;!p,t5va;elivi2iv,ole;a7ehc,nK;e,(7;aQeOiNnMoLuK;p5t6;!tsuc;ec9;l,sbB;m4sK;!@;!rri;a02#p00iXnPoMrLuK;b*b,s3;em0ov8;gSr,sK;a,sK;a,=;a)f4eMunK;a,eKo2;!d,r;cil,divNgilgMiLlis,]K+2top,ulf9;f8g;cn0]p%;en;e,o2;dKfe$b,lop,)4po2raGuj3;),rK;eps1;a,sK;&,o$m;_,s,v;_cLosK;@;!r68;ms1s3;c0BlYnK;aUeSiOoMuK;^Kp^;t+t;grKs;ev3;f1lM_cLviKz0;`;!$;a,bB;dKpRs1;.;b,g,pLrK;ra,t6;a,moG;aTeSiOoNuK;c@v,g]m,rK;bKtap;^7;!m;mMp0ZrLtrapK;!m0;b,t;uh;oja,p6rg,snoG;>Cf,m,pLrab,tK;ab,&;?ta,+;aTeRnNorbMrLuK;c6d,l;am,um;as1;aLiK;!ug;g3lKm;!p;!f,psIrt6sKvorpa7;&,(;!ps1rK;!.b^;a0Ke0Ai03l01nXoSrOsMuKzuj;jK*,s,x3;!bBn0;aKeirH;g3r;aMeKoto,up;b*,tsKx3;op;c05l3H;fa,ha,j,*NrLvK;`,#;!d,&,rK;et9o2;=,tJ;az,ev,iMolLumK;(,s5;a,o2;_.hc,p,v,x;avJ(,uK;j,mo2v8;d$m,lPrNtK;im,sK;aKev9);c,m;bKri;!a,o;!bo,r4Cs1;c,hc,lSnQp7rKssIvan;!fUgOpNrKt3;acK(6;!#K$,s1;!bI;!^;a,n0;!eK;d,r;a,&,l,p;c,d9m6pMrKv;fBtK;!+;!a,o2;aMeLiKnuiC;ec,r.b;lb;>7rKt6;goKrag3;litad,tK;of,pirc,ua;b0Nc0Md0Iga0Ghlof,jnJl0Em0Cn08p04rZsWtPuKx0znorb;gNqK;aL<Kolb7@hc;lb,rb;f6s;av;aPlOnMoLrIsK;uc;>s,cihc,g;alp4eK;p,+2tap;ov;b,g4hc,p;aK&,*f,@p,unD;b,p,rfK;?ap;alc,cNf4oMrLtsK;?,e;aGeug;>s,l0;!#,o2;lM_LoK;rt6;rg;og;aMilLofK;elP;a,&;lp,s;es,on,sK;iNuh;cKep,p^;et;$moh,ssDt<K;hc;aLi,l[,nKor,rabmQ;ab3Kod5;cn1QprK;ap;apaC#,<lLub;mLrK;ab;ob;!a0Pe0Li0Cl09nYoWrNuK;aLd,ja,*s,m,nKs,t6ya;a5.t6s1;c5rf1s;aOeh,oK;bLcKg3;a,#,n0s8;!a,sK;<C;t4ugK;!aKs5;!v*s;!#;m(Kp,r;a,);aReNirb,oMuK;fK);!a,orE;d09ha,s;mLrKvs1;em,ra;e0S$,(K;#,$;!mLrK;>,ga;!&,(;aLoK;m,s;ps5s;culRep,lOmit9uMvK;?g3#,lo,nKud;e,(;c7qK;il;!avLoK;sn0;!);e,=;bLpsK]h,~;oh;ebK;^;cLf3l@Cn,rgK;a7&;#H;a21e1Xi0Jl0In0Co01rVsNuKzillA;dLhcD;am;ac,e;aQePiLuK;b,fo;bMd,fn0lLp,rK;!ra;eb;?;p,rf5;cs1m;aMecLoK;f3ha;!a;!bLmK;!#,$,s1;a,^7;bSfQhc,lPrOs,tNvK;eLiuKnFo2;qe;!r;!#,+;r1t;a,(,s1;$,oK/;f,s;#,mK;es1;aLiKor;rb;b,m,p6rLt6vaK;*;ra,t7;!s1;ac5ov,uc9;bu,d0Sf00lTnRp,r>f,tK;aPca2irc,$tOsK;am,eLonK;ga8o2;!mK;od;ua;lp,rp;rKum0;of;bPc,pK;a,#,iMmFuK%;d,s;i,(;rt,tlK;um;up;!aCiK;c06d02lZnXpit,rUsRtK;?,c5#,nMon,rLsK;et,uj;ec,of;aLeK;di;s,uK;c,q;aOlLnK]v8@O;et9;af;aLbul,cKev,olg,up;as;lc;aKgis,ot,u;d,lp;aLpmK;a,e%,is;c,~;e,ilIoK;cKm;!&;os;ap,ep6uK;rc;+;rt;?N>,eM)LujK;`,e2rA;!vi5;d,rp;];f1hc,p,sLtopK;ih;!s8;=;lErOs,tK;aKs1;!-K?L;?K;tn0;ta;pa;a00irr1lZmVoQrMuK;c9or,rr1;);ecaMuK;trA;ep;%;lg3rK;!pK;!a,m0;(;$;irJoLuK;hc,t;rHz;ra;is;b,cLg,*,rKs1;g,t;a,#,sonK;em;aMevL=ic1;&;[;dTiliSjeRpucoe2rit5sJtK;nLsoG;ca;avKes;el;ac;#;rp;*,~;fa;eMiK;ciBvlo;/;~",
-    "Noun": "true¦:!1:#$%&()*+-./<=>?@[]^_`~:re,et,se,ne,am,ro,im,la,ir,na,er,ci,ra,rc,ni,id,ps,rp,en,op,es,ac;0:32;1:3O;a2Ge1Q+18n0VoWrOs2;aGel4o2élg1;<2tad;hc,p;a2beum;cBeAg,i#t(,jecnoc,mi.,n7#6s,t3ut2vi15ñ`;cel1A-;em,i2s-c;b),p2;~,soh;bil,n*;~,edr0i2u19;f2m#t;!*`;di,#c;@ar,ov;<5da2;céd,m= saz#uf,n3p%,r2;o2Pt&;ed)oc,)j;hc,lbúp/,n3rbáf,t2;cá],síd37í>;cét,ó>;at8e2*e,oñ`;bew,cnác,d6jum,l4sál,t3v2;-,ád0;cár0ipúj,%&m,t_ yr=h,á>;l2mmih;at,icn0;.tnNíl;+,%&ib;<VdOgMiJjabart,lHm-p,nFrBs8t6v4z#um+,ír,ñ2;a2eBin;!b,d,mat;alc%,it2;ejda,iso[@,luc,&c1om;ce[o],i2;bah,du#,m,sópo],xé;a05ep,o2;!p2;/,%;bme*,e3i[2;us;dan#v1fím(,j2l+b0?d;asap,uga;adaduic,i2#i0Z;cev,/,m0rge19v;e2lor=sU;meg,uv;<c#je,=2;d?cev,l2s#vi.,usu;as;a2euj,*a;m,p;a4n2;a2$?n,of,um;b,moc;c4elpme,g3i+,l,rg,sap$.,t2zeb~&;aZiv1lu%r,n$a,soc,up@;oCíh;ifingis,#m;dói0Uf4hc,p,r ot#up,t2;nálta4róp,sónga@,uéc(=f,á2ílo^;mu^,rdR;áTícap2; o.éco;aCe2or;d)9g6iug+,m2rt;axe,i4od3r0u2;lS%r;ba;gér,>;!(i,i3r2;(,iv;);!s2;ed;l2mtab,p,to;c,p;cIdu0iHmiGnCr8s,t5u4v2ñS;anr0i2;r,t%f;n(,t-;e3i[2&mucod,)p,s-c;oh;gev,m;bmu,d4^3g2otil,ulp;$1;*,uf;$0;~,e4*#t,os01u2;bi2;rt;dr0s=;.;cn$_,lif,)t@e;ov;lbOtn2;aAe2;i5n_o,r4t3u2yub-tnN;f,p;ap;eg;d,lc,pr4v2;iv/b8r2;is;`;<DdCf1iBjubAma,n8r6t2ug,vel;i3&%]6ov,s2;e,?;<l2siv;os;*Huats2;/;od,#2;bog;@;c#m5dut%,=v;n(4uya;+,rbaf;a3itsubm2or;oc;c,s;beu],<05dLgK-a?uq(,lIm)f,.DrAs9t8vit3í)2;$,y(;a3ce[2;#p;g3i<1n#t2;+;^;lSob;~,_%;beiuq,^3t%2uc;um;*;!b5l,m4&,pm0r3tn2znQñQ;ev;!bm5;`,#h;ah;cz2lI;em;/tDr0;a3#2;uc;cIgEhCjabB+sAn8pSr5t3zl0;~;nFr2;_;ap,*,o2t6;pm2;$;!r2;oj;&;me;!c2;af;ell,l4u2;j,rd2;(;up;éd;ncBt2;cát,sí6ám4é3í2;>;!ivos nóinu,t7;arg,$,)f1;?;d3ügn2;il;at2;%;ét;]",
-    "Adjective": "true¦!1:#$%&()*+-./<=>?@[]^_`~:er,en,es,ro,lo,ri,il,ti,an,or,ci,vo,al,te,st,re,ra,le,no,do,mo,ar;0:ME;1:ND;2:MZ;3:LH;4:N6;5:N8;6:MG;7:KR;8:K8;9:NA;A:LF;B:MU;C:MJ;D:M3;E:KQ;F:MY;G:KZ;H:FT;I:LD;aJMbIFcFLdE9eCIfBMgAZhAIi8Lj8Ckur1l7Om69n5Oo5Bp3Squ3Qr2Qs1Dt0Ju0EvVweb,xeUySzQáOíLóKúJ;l+mEnE2t*;pAEs7;be3gn7nJ;fi`,tJ;eg3i`;/1l2LrJs3Tto0ur7vi1;abe4i1;aJur1;`LBpoAU[goza0;#`,uJ;caASgosla<;nófobo,róD9;aTePiLáKíJ;tr7vi1;li1nda(;ejFIguDkinFlGKolHrLsJtAu1<4zcIM;iJuA;b],go1;tuAulH;c0Mllu1nezoGGrKsp#K4tJ;eKZus2;-4OdJsát*,t33;ad#5e4;cPgOlN^,q46)MsJ;=(,cJto;oJón;!nN3;ab],op91;liso]I2ón;abBJo;u0ío;bFRlt[KBmbrío,nLrK>LKzbeJ;co,ko;b7Oug48;iJíCP;f.me,v#sA;a0Ae02he,iZoVrOuLárta3éKíJ;mi1pD1;cni8rmL8;cuHWnHTrJ;bJco,í?CY;io,ulH;aKemBYiJoH5un8;(buLXs>;cMdicLXnKsJvieC;e3lúLH;qui(,sJ;grK0lúLFm08vLO;io,t9;]72n2rLscKtJ;=,ona8;a0o;_,e3;bK#0ll,n2&J;id7lD;eHBio;atrAba0mpPn77rJs=6utGó)8;cMmóBZrJ;eKiJáqu7;to8L;^,s8M;#Jio;!a;.ArK1;iwVng31rJuKNí0;as8dío,t7W;a0Le0Ci07oYuKíICóJúp#;li1rBD;ave4bUcSdReQfi/J1je2mPpKrc3ZsJt*;odicho,+tu2;#K@J;`,s9;!_KRfKiJAvJ;is9;iBElI;#6o;co,l2<;-D;%9iJulH;n2o;=JcampeGd%~&lKWmaK7u6O;pi0t9N;bO/=NlKmJn.5r1viéHS;brío,e3;aJemne,it0Oo;!rJ;!ieF;!%,i?a;#KrJ;ehuGIio;a0b6;amDgMlLmKnJr6;ce3ieJDóB6;i2HpBZ;vA2íc7;nificaHEuiDJ;cQdPguOmiMnLpt$trDXrKvJxuBñe3;e3*EA;b6e0io,[0;c*l5eg=Dsa2;cJd%nu1áKS;on0BáBZ;nda,&;iHuGH;o4@toDCunda)D1;b6crRgrCFjGlPmOnKrJ;_,[ce0;!gKju-i0o,tJ;afeJBiagJ9o;)HuJ;i^lHín7;a45oa0;iJtGE<;^,tGL;o,í]F;a0EeSiRoMuKápid5íJ;gi1;a0bJ_,ma0rBs5;io,&;b9LcMd6jLmKn8q1IsaJt91;_,)0;-Eo;a,ibl-8o4;ie3ke3ocó;c5oja0;a01cXdWfUgSlR`2nPpLsponsD7tK<lu/onJ;~6;iBRrógGP;]2rJ;%KoJ;duFQ;=DM.;aJomb[da;c$tHY^;aBOigiosE]0;ioJul39;!nB;iJO]J;ct9jo,xi<;on1uFH;e54honcho,iLo]KtJíp&8;-g2K*CU.;ct9to;$JNo;c6lJ;!eJ;nFs;dL(,ncKquíd7&,sJ;o,tFM;he3io;icA;eJie2ímEH;bequDchua,)1;a0Pe0Ji0Hl0Eo03rNuLáAJéKíJó?u`,úblEF;ca3o;ndu(,tr7;d8S#8lc3n+agu1rJto;iEHo,p9EulH;acFOeViSoLáctHWóJ;diFsJximBI;pe3;bC7cedBPduEVfNg$9Qlijo,mLn2pKsp#-1>EVvJ;$iBOin8Y;$CiEuls9;eJiscIot9;d6tIT;a0%IJuJ;nd5so;e2mJn1V;aEB#JigFU;!a4os;cKdecGKmatu3r6SsJvi5;$IUid$FLo,to,un2;o(mbi0urs9;bSdRlOpu08rMsJtoHH;iKtJ;#iGE@3;b9N+v5;/0tJ;u2Rát*;a8iK<)HíJ;c1SfaFga`,tDN;c1Rn4N;#os5)1;la1@;aKeJ;beyo,n5;^,ye3;cu1gm7nJ;na1o,t9;cu75dunA0lNnM.,queñErKsqJ;ue3;la1m-FLpJson=%,t$e/AUua0vHN;etI]jo;tá8Súl51;i43u1;cífi8ga0lRmpH1rKtJuH2;#0r6óGO;aM/AdLejo,iGT+J;cuJsa0;l~HS;o,us8;gJ](;uaJ;yo;aJ%EYme3;cJ+0;ieF;bRcPfiELmnC9pMrKsc5YtoD7vJ;i0oid7ípa3;=,deHNiJto_xo;e5XginBun1;a8#aE5oKrFFuJ;%2lH;r39s89;/Jhava1ul2;de5Sta0;eClL@3sJtuCv6;cJo]2;e0u3;icIonF;aYeTiSoMuJíECómada4;c]JevE(,m#os63;aJó7D;_,rH4;b8BcNmbDZrKtJva2;ab8Ao;cKmaJo%>,ueF;lH0n1;.G4;i<,tur0;pGt&geH2;cMfas2gKoJrv6Pto,ut3;gr-a4Sy.qFS;aDJrJ;a,o4uz8;%a)Eio;cGKpoliC9tMvKzJ;a@0i;aJie3;l,r3;=,o,urB;a0He0Bi06oVuOáxNédi8íMóLúJ;l+plJsi8;e4o;r8Cv*;nJse3;im5;_,#2la2nMsJtI;cKicJulmán;=GEóE5;ul~;dKiJ;/pB;a0iA;deSlRnMrJzo;aKe0iJmGo,u0;b57s8;_,l;ocMtKóJ;ga`,to0;aJevidF8és;^,ñD;&`;da<,%2;rnEs2;lLsKxtJ;e8*9Co;mEógi0;-DitJ;~%;dMjDRnLrJt&politE9xicE9zqEQ;id91oJ;!vAF;.FQtAu1;iJo;a,evAo;cXdWeE8gUlRnPrOsNtKuJyDL;)B4;eJuCW;mát3UrJ;iA^;cuEOiva;aga2i^4í2K;cheFdBMifiCZso,uJ;eELfacBS;aKig0(rquín,o,tJv2FéBC;r16és;!yo;nJ&;o,éC0;eBNu3;ab3edBG;a02eYiRlQoNuKáct7íJúEL;m4Wqui1;sK>DCxemburJ;guD;iALo;buEUcJmb~1nge<;=F1oJ;!mBK;a0e0.G;bNgMmLnKs2tJ;#a)5ua0;_,eAgEQ;p6ít&f%;e3ue3;-D#Jio,@4;=,+0;cLgKja0n2oEWtJ;[1ón;=EPo,í1S;he3t9;cLdrGnKrgEs/<,tJxo;#Bin5o;ceolad6Hu1;io,)móDD;aOeNoLuJóv$%;dJguetGnto4s2v$*;i4Lí72;rJv$;da0;m#,ró4S;cobKponJ;%a,és;eo,i0;be3d1EguBl17mp11nNrLsKt=iJzqui#d5;-6U;abeDEom.fo,[elí,óC9;aJ@dH;c36n6;a0Uc0Qd0Ge0Ef0Ag08h07i06ju?05m01na2oZquie2sVtLus15vJút*;as9#Já5K;so6Z;eKrJ;au>D4uCé3Rí3A;]c3XnPrJ;!ceN%E8iMmed6nKuJv$t9;rba0;aJo4;!cDPs;^,.;pt9;cDBs5;atKeJospe5F;ct8Ggu3nsa2r2;isfJuAM;echo;cI_3p.J;tu0;aLeKunJ;_,osuprBK;dia2nCrC;cuDBdu3;ifiCDo;/Ant#rum37;abiCVu93;$Il%J[2;a,%;aLeK[Jun52;r&jo;liz,)B9;me,nt*;quí3Ksp#0AxpJ;#2(A4;eQiLoJu?)Bíg$a4;e7J(3nJ;%6;f#$c71g0o,sJviduB;cKtJ;in2;rJuA6;e2iCX;bi1fJpe5Ss4Lt#CW;$Ci8Q;i4IoJruHul2ó`1;(3mpKnJrpAA;cluCexo,t&CN;]2r$2Q;cabUdJl>9Pni43p&p6Q;ecuTv22;~,eNoMrKuJío;ls9&;eJop6;s9v47;rtCWsib];)A;eNiKusJ;t@4;mJr6;itJ;ad5;gíJso;+`;eAón7;aWeSiQoLuKáb*,íbCLúJ;me1n8X;e8go^>,m6K[caCGér3C;/cu1mLnKrJ;izoASr21;_,%2;ogOóJ;fo0(Fni`;d2Crsu2sJ;p-o0Atór7G;br7chi97lLrb6St#oJ;_xo,gJ;én7;a1e0;bituBlóKmbrJr2;e,iH;fi(,ge0;a00eYiXlVoUrNuJé3C;aK#rJipuzcoa0;e3*l4J;po,rdián,>m=J;>8;aLecoKiJose3ueC;eg5s;!la90rW;nKsJto,ve4;iHo;!aJde4;di0;_,r1;aJobAút7;b3u8;g6Uta0;nJográfAEr73?9;#Bui0étAD;di6WlJrzo,scGucho;lLoJés;!rJ;&6Y;~1eF;a0Ae07i01lXoVrQuMác*,éKísJ;icAX;rJ+1;r7t*;#BFnKtJ;ur5;c4CdameJ%2;ntB;aKecu3VisGug5QíJ;a,o4<(;ncKtJudulH;#0;%9Zis8Do,és;lclór9UrJ;mAni1;aKexi<,oJ;jo,)1;co,mJ;$8íge3;b[_s,c+/Ndedig0eMjo,lLnJrme;aJo;l,n/#o4;ipi0ósofo;lAM&;as,os;cKd#AliJm$in5o;^,z;un1;lLmJríng7s/2Fv.3T;iJosE;li~;(,s5;br6conóm5Pd18f16g15jecu72l0Zm0Yn0Tp0Qqu0Nrrón7s01t00u&peEvid7YxJ;!acta,cX$2haWiVpTtJó95;ePin2rJ;aLem5ovKíJ;nse8;#7D;ct9nj#Kt#rJ;%t@;a4os;nKrJ;i81n2O;di1s5;#J@C;ime8Jto;gI?2T;us2;elJ@t9;$>,so;#0rus8ér7;bel2cZ$YlWpPqui<,tJ;aNel~,on6r1NuKánd~,úJ;pi1;dKpJ;$1;ioC;b],_unid$se4n8tB;aNeLi)KlénJur6;di1;tuA;cJso;iBíf09;/Br50ñolJ;!a4%;a<,ovJ;a8e0;/A;aM]KoJue2;cDl~;róJ;fi(;ndina<,s1U;iKíJ;<8;lib62^,v=6R;icKóJ;ni`;úr7;a0cMdLemiFf#`,oK@ve6PtJ;e3usia?a;ja1rme4;oc82ó7S;-t9Cima;ba[88is9;eJéctr5W;ctJva1;.LróJ;fi(,nJ;ic1D;!=;eo,ipc6oí?a;ec0Ricaz,íJ;me3;it9;a0Te00iMoLruCuJéb*;lJr5;ce,zG;b],(8Rmin3Wrmi1;e73fUgTminu2oce5Kp(S@ct1DsNur0vKáJ;fa0;#Ji0;sJ+1;as,o4;cMj83pJ+ntE;#ConibKu%tJ;!o;]4;apa/7O@2;ma1;itA^;#10uJíc22;n2so11; `da,b*,c08f05l03n01pZrYsJ<2;aVcRdiQemplPhon5MiOnu1o13pKtru43vaJ;li1;iLrJ;e3RovJ;is2;aN#2;#2;ea1;cha1;=LonKuiJ;da1;o76tH;zo;fo77p#/J;bi1;ech5;.+vJ@d81;as,o;so,+J;cu7C;gJicJ;ad77;$s9iniJ;+J;va;a0idI;*;da;nDñi0;a1Qe1Hh19i15l13oXrQuLáKé]b@,óJ;`1nca<,rn7;li1ntab3;aMba0#1ltLrJ?od6ánt65;si,vJ;*0Ko;o,urB;d3rta;-67eOiKoata,uJí3S;_,$2;ol(,?J;a65iJ;-J^;a,o4;/4Hs6B;l0Lm0FnWoVque2rLsJ;a8tJ;#a;a5YdRea0int6nu1pP@Kso,tJuñD;a4e3To4;ctLspoJ;ndiJ;$6Y;a,oJ;!r;.AulHór7;$2;a1*]4Q;rde6N;c00du2HeZfXj67`v6Jo5VsOtLvJ;eJulC;rCxo;$2iJ;gInJ;e4Vu5;aP#v6PiMpLtJult9;-6KitucJ)2A;ionA;icI;d#J?3S;abJ;];bi1nguJ;ín7;.JuC;me;xo;i$zu1@2;~3E#2ZpKunJún;%,i?a;lKos>J;la0;eJi4P;j5t5;e1SoJ;mbiJniA)1;a0^;aJo2Lás2P;nd%2Zr5;clóp7eLlKm~rGrcunv17vJ;*5M;ia1;go,ntíf2KrtE;aOecMiKoJur3;(,&;f59lJ^;$5lG;he0oJ;!s(va8;rJto;&,t#;lPnLrJ;cJebrA[1;-E;s9trJ;=57oeKíJ;fuFpe2;u&p7;%>,tíbe3ulJ;~;duc03l02mZnWpSrNsLtJu2;=Jól3Z;án;e3tJ;ell3Eo;act#ís1Nc3PnMoK&ñe3tJ;ag0Rujo;!lJ;ing6;í<3;aKit=J)0uchi0;!i0;cJz;%;-7c#í3Hi0o,sa1tJ;->,oJ;nDr;boKpeJ;&,si0ón;ya0;cár7i23`,<;ifol6o;a0He09i02l-ZoVrOuLáKíJúl11;fi1pe1;rba3sQva3;$Kfo,rJ;_,guDlG;!a4o4;a<,eOiKuJ;jo,s0Dto;llLtJ;a0ánJ;icE;->;tGve;goLhem6mKol38rJsn6to,vi0;goñG[cho;bo;ta0;cK_,quJ;e/0;a4o4uz8;eMlbLnaKrJz~3;ma0;)a;aí0;(rruCnJ;veJ;ni1;a2l(,nMoc6rJ;b#10ebKlJ;inD;#;eKig0éJ;<(;dic0UfaJ;ct9;b*P*NjEldMrK?Jyo;~1o;a2bu1cel0W&Jí26;co4;ío;~J;ín;on6;b3Fc34d2Ve2Tf2Pg2Lje2Jl1Zm1Mn0Xp0Rqu7r07s02tWuPvLzuKé@5ñeJ;jo;caLl37;aL$J;tuJ;@3;n2E&;dO?&húnNtJ;oKóJ;c1Rg[fo,^m5;g%t2HmJp&pul0M;ot9;ga3;az;eMlánLrJ;acJevi1oz;+<;+8;n2o,rJ;/ope2Ir34;%MiKtu2íJ;nc&0;dIlv%tJr6;[1;i0.;aZbYca0dI$WgSio,mRqueológicQrNtJábiF;eLifiKí?J;ic5;/B;sa0;ep$Ki%2WoJ;ce3;+1;os;$6;eKiJ;<;li0nJ;+0;is8;co;ór7;gKm7uJ;ca0;onD;aKuJóc)fo4;%2;iLrJ;$J;>;sa1;a03cho,d00eZfiXgWhid3iUtMuBáLóJ;maJni`;(;(F;eNiJ;aér7c1JguEsubJ;ma0R;a4o4;eo;cK)J;.1K;%9;ma1sóJ;t&po;evi0(sajGos2;b6t)G;ón;jo,xo;=uz,i0.J;[0;ho;e0Tlfabe2rJ;-ja1quJ;isJ;ta;aSbiM#iK.Jpli5;fo;cJnd6;-5;dieMeKgI;uo;ntA;=;?3;&;_,rJ;go,*lJ;a,$2o;a01bZcaYdXeSfonRgOoNpi0tMucKócJ;to0;inóJ;ge0;a4#0o4;ca1;eb[KonqJ;ui0;ica;si0;gMj-dLmJnt0W;-Ján;a4%;)0;@;ea0;li0;-Di0;és;_,^;d@J^;za1;iLrJu_4;adeJio,ícola4ó^`;/1;ta1;ga0icKoJ;rtu06;io05;^;&b6;io;ecQiNjMmini?[+vLul2vJ;#C;so;a4o;un2;cKn>J;la1;ionB;ua1;ampaSep2iaFoOtLuKér)J;`;miQ;iv5uB;=J;!%;gJ[zoM;ed9;go;to;na1;neTo)gSrumQsOuJ;ndKrJ;)1;-J;>4;!s;olut5ur1;a,o;ad9;.;$;ga1;_",
-    "City": "true¦!1:#$%&()*+-./<=>?@[]^_`~:an,en,ng,ra,la,on,er,ch,ha,in,al,ar,ta,es,ur,re,lo,ba,il,is,de,or;0:3B;a2Zb29c1Zd1Ue1Tf1Rg1Lh1Di1Bjak<=,k12l0Vm0Hn0Do0Bp00quiZrWsMtDuCv9w4y2z1;ag@b,?i+;#g),e1oko-ma;kat*.1K@v0;<s4e3i1rocl4;ck[w,n1;nipeg,t*th?;lli%t),xf~d;aw;a2i1;$na,lnius;l$cia,ncouv*,rna;l# ]t~,t@+t;a7b^_i,e6he5i4o3r)dheim,u1;nWr1;.,ku;kyo,r)Ju[uD;#j.,l16m_o2Mr#a; -Kss/)iki;gucig/pa,hr0l aviv;i1ll.n,mp*e,%i*,rtu;+u%,n0pU;a4e3h2kopje,t1ydney;ockholm,uttg<t;#g-i,$zh$;oul,v01;.t pet*s0Xl4n1pp~o; 1ti1E;jo1s/v3;se;v1z0T;adW;eykjavik,i2o1;me,s<io,t28;ga,o ` j#eiro;to;a9e7h6i5o3r1ueb(,yo%y#g;a1et~ia;gue;rt1zn0; elizabe4o;ls$,&eus;i(`lphia,nom p$h,o$ix;r1=h tikva;th;l*Lr1t&s;_;d>sa,s1t=wa;aka,[;a3ew 1_;`lW=ip1y~k city;ei;goya,nt>,pl>,v0;a7e6i5o2u1;m]i,ni+;nt2sco1;u,w;evi`o,@/;l0nsk,skolc;`llín,lbo?ne;drid,l6n4r1;ib2se1;^le;~;+>t1d/Yi(;*;mo;a6i3o1vCy);nd1s #gel>;),r>;ege,ma1nz,sb),v*po2;!ss1;ol; p(=,us#ne;a6-rk5i4(ipeda,o2&k1ua( lump3;ow;be,pavog1sice;?;ev,%9;iv;b4mpa(,ndy,ohsiu%,&1unas;c1j;hi;n+eNst#b1̇zmir;ul;a6e4o1; +i mi2ms,u1;stJ;nh;ls.1&kliH;ki;ifa,m1noi,v#a;b?g,^tE;/w5d#4$3h$t,iza,oth$2&z,ua1;da(j0H%zhou;b?g;eVoa,ève;sk;ay;>,r#kfu1;rt;dm)t5.dhovV;a2-ka,o-,u1;blSrb0sh#be;e1k<,mascus,ugavpiK;gu,je1;);a8ebu,h3o1&ioK?iti];[1nst#Kp$-gOrk;gGmbo;$n4i2r_t+?1;+;#g m2c1t=goM;ago;ai;i1lg<y,pe town,&c5;ro;aIeCirmi%hXogoBr6u1;+<4dap4$os air3r1s0;g1sa;as;>;>t;a3_]2usse1;ls;ne;s^Rt_(1;va;=;i4lg&`,r1;g2l1n;.;$;ji1rut;%;ku,n4r1sel;ce[2r#qu^1;(;na;g2ja lu1;ka;/o1kok;@;aDbBhmeda]d,l8m5n3qa2sh1th$s,uckl#d;dod,ga]t;];k1tw*p;a&;m0s1;t*d1;am;ex#dr2ma1;ty;ia;idj0u d-bi;#;lbo2rh1;us;rg",
+    "Infinitive": "true¦:!1:#$%&()*+-./<=>?@[]^_`~:er,ni,ne,ed,oc,xe,ro,la,ac,us,et,pa,re,na,os,uq,ba,om,id,me,uc,ar;0:MQ;1:MT;2:KN;3:L3;4:MR;5:M7;6:LM;7:MI;8:KV;9:M2;A:M3;B:ML;C:K1;D:L9;E:K8;F:H9;G:MM;H:IG;on],rItimov;a4De2BiKíI;#Io;!f,n?;!b22c1Wd1Hg16l10m0Vn0Sp0Qr0FtYuNvKñIügF;eIurg;r,t;ivJ=I;h,s;!#HOn0;birtJEgPh,lM$ms6rJtitsI;bCeI3nK.;!tsI;bo,&,nI;i,(2;cJfI^;!a,$;nD);esJ$tI;s6);!n0o3rB;aWeUimS%QrNsJ`I;=p5s6;evKiI;sI)AM;a,bCeHPnDrB;!#,$;apJevI`;da,#,^,nD;!#,mD;m8pEPsI;!e3n0;da,eK7^,o,rBsI;aA>A;pIrr1;#,m0;bIl;!&,m0;ap,bQdup,eNfCgen1i@MoKruItun;[,cI;#,n0o,sIM;lIm;f,(;da,$;fJgIh9T@5;^,$,.;#FE^,nDo3rKUsIG;a2`I;!%,sL;l`9murrI;/7i;ab,evJifI=BZu2;&2;!e3n0rKN;eg,iJ*d,.I;!a,#F5n0;d5rI);^,pI;eGSmDo,.,);aLepKlubmaz,oJpI;m`IR.;[,m1;#,);f,sI;!e4M;eRiPnMrIur;eI.2;mJvI;^,n0;e,.;iIu;f,rI;f7ts5;lfHUrI);e,^2;le,rAX;aTeRiOnLuI;al<,caJlI;a,e;!s;apG#,icsLuI;fIh;!^,nD;cJl0sIv6;#EC;&,$8X;m,pIrga;!mi,s1);.JvIña;e,$;^,rB;&Mrap9uI;dIl;a0YeJnDorI;p2t7;d,r,s;!~K7e3lE%b;eEIiIm`C.;cLhKrcsI;eI$,.;!d,#;o3);#,rB;a1Hb1Dc0Rd0De0Cg0Aj/,l08m07nZoYpmorA5rVsTtQvIza3ñat;!aO#NloKoI;hc,ll,mI;!#,n0o3;sJvI;!eFE%8;[,#,^;!p,ta;ce3#;emI=v;!oI;cHQrp11s;!oI;c,t;e@,rI;ab,(I;!#,?;d,r9O;/MopI;!#,mKoJrIQsI.,);^,op;!rp;i,(8;!bo,eJnIs?;am,(;d,r3I;al,/,(;av,ep5oI;!d,mISs;/o3(I=_;!a,#,se;l,rc,sop,vo3;ecTnJop,rI;a,ep,];eJoI;c9ps95;cMfLpKrpJtIv2;!a,e3%,);!a2mGD*s;&,sC;&,o;%,sI;aI&,>A;!rt;!ca,e3n0orIrI1.,);p,t5;a01eK%vDJoJrI;eje,ot;c,n7C;dWj9MlUmTnRp*t4rKtJ@I;alf4ir4;e<,noH*ma,sa[2;aMc,eLfo,oK*[,uI;csId4f4;bo,o;lf,vaf;m,p;c,lc9pI;!a9Wm0;amIeIJ;a,rB;eEH*da;aI[t4Gleb_;t*f,ve3;aIebo8>l0R;p,rga8;fsitas,h9OlpIn2y;!m0;aKeI*s[;bId;!_;c,s;c2rtI;!a,n0s6);bI1cFQdELeDOfDNgCQhcCJiBBjB1l9Nm93n7C(7p73r53s4Et1Uu1Kv17)16y14zNñI;aKeI?,uH;pmG8sI;^,%;b,d,g4pmoHrtI;%8);a0Ue0RiN+2nLoK*JuI;-4rc;f2m+;b9g,ll?,rts1;aIem0ogr4W;c+,ifa,l2va;!~4c*Gdnufo3lXmVnRrLtIvaC;aJeI>rag,onpih,*ma,uab;fo3rBWt$s;f4motua,pmis,rc]1vi3;aMeKitas,oIr/a,t-ic;g/-,+v8_m,<v,rr/a,tI;in],ua;tIvlup;c~-,u-;ilimaf,lug5;aKema,m&7oJ=I;d],t~fn0;l0mFrc$s,t$s;g2Hmuh,rg;an6iIon(e,*finu;$m,tpo,xE;aQiJoIs1`atsbo;bmis,pon];bKga,r/9tJ@DZvI;ic,];=f,u2;aIis%s;snoJtI;n0se8;ps5;cU#,gel,iSm*RnNrKtiJuIvir;div^7siv,tH;g6p-,v5;ap,eJtI;%c8uen;bil,%g;a8Bep,if,oI;icIsrB;aIutits7;n,r;f,n;cIr/E;i7?,=m0;oIsif;f,l;b-4pJrI;!&4;_,oA;c,gl&a,hc5lJ%ma,rI;[,fs6t;%,pI;a,_5s1;aIo<;ls?,rbCs4;d7>;aSeOiL+s,oKrI;esI`;bo,#9Zn0;n3Js1;hcFrJtI@9va2;ca7Ll`,nA4];&,p;lIn;e,lI;!eIn0;rb?;cIl,rgDY;!?,);cQdaPgiN+veE3nLtI;at,cJeprBiI%H;[h,s;aACefe,ulf;/a,iI;s7tn0;ca<,r2XtI;*ma,s/a;rg;ave,&a;a1Wc1Te1Mi14l0Xn09o06p04rZsMuI;biAceKf5hc,lc5pIrfs6;mIs6;a,i,(;je;aSbo,eOiLnDoKuI;gIja2sa;!&,s6;cDEpDE;lDDps1@n0vI;a,#I;!t4;!finEl],rJtI;!a,&,n0o3;!p,raI;!rF6;b,gIl<,p,rF5v1;!lE;aLeKoI;[,c0Kfn0hGpI;!a,eAKmD?,sBW);bil,cAH+,ps1s5K;cs1<;aIec12irc4o34;c,da,r;b2ciAd,lJnCXrIv;b,f,r1;ip,pG;a02eLip,oJuI;!ge3j2Y<;c8m69rI;dema,fA7<;c#HiX+WmMrf4sLtJvI;#,l?,$2;!$,sI;o,.;!a,e68o<;aPeNiLoKrJuI;a,cod,gF;ef,ota;c,f;c,lI=pG;a,pm`;lpIrc7;mD.;dnuf,lI;!g5;!c,s1;*2;c4PlJp9rbeIuga,vel;@;&a,p3Z;aMoLuI;cJm,pes,sI;#,nD;af,if6o;c9s;f,sI);!a,#;bYcVdTeSgRliPmNpMrLsK@,vI;eI$;!l;ecen,iv,>Aop1;f,g,ri;-1ice3;aAiIov;!lDB;bIcaf,m;ah2&,isop;a,^;fa;a5VeIua;!m,r24;!ap-B4#,ilJ$,=IsC.5);je,);ef,?;ah;c4jNlpm0pMrJ@Iv;ap_,ite;cJpI;a,rCM;&,n0;seBJ;bo,.;aJeI^;fA8n74t1yo3;d5j,pmi,tn0;!b5UcLd,#,g4le8PmKp_,rIs1tAP;abs1dih,tI;!#,lEn(47;!#F;a,s5;a01eWiUlRnNoM<l0rJuI;!-,[,c02h5;eI`28;ps6vI;lEn0;ca,p2rg4;aKeI;pIt;!#,m6Ls6;c8rt;ob_JupI;!mi,);#,s1;ce3+,p,rf,@sBvI;!a,#,orpmi,=pC;b,cZfLpKrIv~ta;/7gIpG;#,$,o3;!?;n0o3;!b2cLma,pKrI;ra,tI;a,#;!#7GsaA;!~f;a1Db13cul12d11e0Mfic8g0Ji0Dnoh,o05pm0r00tRuI;atsPcOdNgMj74mrum,p8JsLtI;cJiAnIp-,*t,.;eva;af,urtse2;#<,%c,ualc;esa,if6Zua7;!am,rB;!o3;#,$;alodi,ePibFlif9MnNsI;aLe`es,iJ]BLuI;li,rf;g5$mI;da,.;c,rF;eI(%2;!c6O;monorc,nB;aLeJoI.C;b,ha;!b,c28s,tI;a,%8;ga,ma8n;!bOc1da,ep_,frBga,ir/1jem,lMmKnJpIsesa,v1;ave,r(7;gi,im9N;!a4eI;d,mn0;av,l,pI;mi,);al8Worr0;g,mMpJtIv;!#,se;!sI);a,#,nI.;aAi,(;!da;a8TeJimI>s,ol;!e,$;+,t$2Q;bilARc4dTgRlPmu4nNpJtIvesrB;i5+,%;m/,oKsJuI;c5s;e8o3;!(;eIic7luv,oG;g2v;eIot;ca8;aGiI;+,rf5;iInop,];l,snI;(2B;al,%g4;!ov7;ePiNmJoI;!c2inE;eKon,uI;lsItsoH;&,iv;ms1s;lIv;!-,i@e;lI@;ec;!cKlc6OpI;!eIi@e,m0s6;d,r47s;%,sam%8;aOeAiMl`LmaHrKs~,uI;coIhc,rga;!e3s1;az,itG.u;!s6;citIs6@e;>,rap;c9rIt;!ta;a15e0Zg0Wi0AoRrLuI;a,cJt*pIy4P;mi;av;-4eKoI;da,tI;!#,n7C;bJtI;+,$;ih,og;[,dZiI*2Ms,t1z~;cMsJtseI)lf2;g,`;-o,#pJir<,%m6olI*ts6uf;ce;!mi;aQcMiLnJ]o3pec1*po3uloI;s,ve7U;as,eIuf;m,vbC;aAda,sop;a2eI;fJlIps7;es,(;n0rB;lIr,t9;#I;!r0;!>[,rB;b02c00d*ZeYfXgVlSmKpo,sesa,tJurFviI;da;ap,s1;!aNiLl`,oK=Iuli;g,tI;!&,);d,n1;le,rcI;$,s6;cItn0)2;!%;cJpiI;cs6;&,$;aIi*;mi,pm0;a,#,n0;p,r;bC(;oIsaf;c,ic~,rtap;m0ob5;isJupI;mi,o3;a2&,n0;cMdLi+,ll2nKrI;d,f,tI;%,se;ev4;-n6Tn0*;!am+;fo3g,lJrg4sI;!bC;+,p;aXeViQlPoOrKsaJuI;f,hGrFs34;isut4lp,p;aKef4ifJofI;!e3RnDs53;!a2n0;!+,s1;d,t2;-,if,(;m,>Lr,tIxor<;igel,lu,$,sI;al,eI;!bCs1;!#,s1;fs3QrI@;!c;!f6lKm,rIs+b_;goIr1t;rp2;c3Xf7l;a0Sb0Oc0Ne0If0Hg0Gi08l02oZpXrWsiUuI;bScPd],gOmL>,piKtI;~gn0iIor,sop;p-2t;nEt9;e,iI*f2uH;sIt9;!^;a0#,>3Q;ep9iJ+c,$v,rI;ic;rtEtF;at4ma1;a,gI;el;ahc,ub;_7CoI;ca,s;c,iv,<JrIsn0v;!%,tn0;rtG;aLes,iIorr1U;mJpIrb,@E;!ec;uh;c,f,h,tI;!&,se;ab,cOfNgMmisa,pLtJ@I;i>,+;nIs1um;ev;a,&,m0(5;iv;a,rBs1;av,so;#F;$,um-;cn-,d]2gn0NhLp4StJvI;!#,in,s1;>Iut;ms1;!>;ic5zem;aKmJoI;d2p;as4/;h,t4;b_,c24g5j,tJugi,ñI;es;nu<,s$8;aPeLif,oJ*f,uI;b6p_;lIm,%,rF;a8fa;d,lKnEps1rap_,snoHtI@;(,r0sI;ef;a,f5;bIc4iv,l5ta;!aA#;bm-0Oc07d01fZgYlTmSn]its/,pRrOsMuLvJxifI;sa;bo,#Ii+,%,s1;[;g,q9;/seI>;>;aJc,fI;%,s5;r5Vv;ic$3mil,(,se,);e3(4;aLiJpI;ma;cnIfa,xua;(2;!p;elivi3ole;as1nI;(8;~ri,em2iMnLoJuI;p5t9;!tsI;`;ec7;l,sbC;aX#pViSnMoKrJuI;b+b,s4;em0ov6;gIr,sa;en;a$f2eKunI;a,eIo3;!d,r;cil,diJiIlis,=f6se3top,ulf7;cn0;ve;dJfenI$2po3raHuj4;eb;$,=ps1;a,sI;&,o%m;s,v;!r46;aNeL>KorbJrEuI;c9d,l;as1;g4lp,m;!f,ps?,rt9sIvor<8;&,(;ps1r*b_;a0Ae04iZlXnWoSrLsJujIzuj;!n0;~,eirF;ra;aLeIoto,up;bJtsI;op;+;cIl2I;!#I%,s1;!b?;ha,+KrI;!d,&,rI;/7o3;^,t-;ev,olo3;(,uI;mo3v6;d%m,lLrKtI;im,sI;-,ev7$;[,ri;!bo,s1;c,lMnKp8rIvan;!f,gIp,t4;a,n0;!eI;d,r;a,&,l,p;c,d7pKrIv;fCtI;!se;!a,o3;at9nuiA;b0Dc0Ad07jn-,l03ms01nYpWrQsOtK@I;as,nIolb8sahc;alb;aKlJ>lp2oI*s;[s,ciYg;ov;b,g2hc,p;aI&,+f;p,rf~ap;alc,cMoLrJtsI;~;aHeug;ca;[s,l0;!#,o3;log,oI;rt9;aJilIofelO;a,&;lp,s;iIuh;hc;cJep,pI;_;/;-;aprJi,l],nIor,rabN;a[r30od5;ap;a<AnIub;alIorb;ab;mob;!a0Ke0Ii07l05nVoTrLuI;aJd,+s,m,nIs,ya;a5*t9s1;c5rf1;aMoI;bJcIg4;a,#,n0s6;!a,sI;>A;t2ugI;!aIs5;!v+s;m(Ip,r;a,$;aOeKirb,oJuI;f,$;ha,s;mJrIvs1;em,ra;#,%,(I;#,%;!mJrI;ga;!&,(;aI?;ps5s;cPlMmit7uKvI;lo,nI;e,(;c8qI;il;avJoI;sn0;!$;iCulI;e,^;.;psI=h,@;oh;f4lsaAn,rgI;a8&;a1Me1Ki08l07n02oUrPsLuIzillB;dJhcE;am;-,e;am,eKiJuI;b,fo;d,fn0;p,rf5;aJecIoha;!a;bJmI;!#,%,s1;a,_8;bmOfNhc,l0rMt2vI;eJiuInDo3;qe;!r;!#;r1t;%,?,.;es1;aJiIor;rb;b,m,rIt9;ra,t8;!s1;-5ov,`7;bu,d0OfXlQnOp,r[f,tI;alp,ca3irc,%tLsI;am,emJonI;ga6o3;od;ua;rp;rIum0;of;bNc,pI;a,#,iKmDuI);d,s;i,(;rt,tlI;um;up;aAiI;c03dZlXnVpit,rSsOtI;~,c5nKon,rJsI;/,uj;ec,of;aJeI;di;s,`;aNlKnJ=v6;^;/7;af;aJcIev,olg,up;as;lc;aIgis,ot,u;lp;-,pmI;a,eGis;e,ilKoI;cIm;!&;?;ap,ep9uI;rc;se;rt;~=,[,eL$JujI;da,rB;!vi5;#;d,rp;f1hc,p,s,topI;ih;lMrLs,tI;aIs1;!~I;tn0;ta;<;aUirr1lSmut,oNrJ`7;$;ecaGuI;trB;ep;);lg4rI;!pI;!a,m0;(;%;is;&;cJ+,rI;g,t;a,#,sonI;em;]",
+    "Noun": "true¦!1:#$%&()*+-./<=>?@[]^_`~:er,ño,an,en,na,ra,or,le,ic,st,to,ta,re,ci,ro,át,al,te,no,ri,ar,it;0:4R;1:54;2:4Z;3:4Y;4:4D;5:43;6:42;7:53;8:51;9:3Q;A:4J;a4Jb4Fc39d2Ye2Mf2Fg27h22i1Uj1Ql1Km16n11o0Vp0Dquieb),r04sRtLuKvDwebCéB;t2Oxi/;!#;aGeEiDoBuelo;cAlBt0;%2um1;^,rg1sP;>nBget4nt%a,r%o;a,d4Jo;l+,_0so;mbr4nión soviét2Fsu4H;aFeD*=,rBáct2Eécn33í8;aB&,ibunAáf9;bajo,<7;mBo12rminA;po)2K@2A;ll5ma$;aLeHiFoDuB;eBspi?;r2$;b=viDl-B;~0;gnifi0R+43rB;vi3;ca3XmDrCñB;[45*2E;pi3v3Q;%a,ifin3E;b+,lBnt%d5;!a_o,es;aIeEiCoBui7égim1ío;b+,n;tuAvB;[3X#;i^,pDsB;<ur0uB;l3Km1;oso,=s&t0úbl2C;d-33(;aPeLiJlIoGrDuBórt9;eBn<6$;n2r/ r9;eCim8oBueba,áct27;pósi/,spec/;>o,s3Z;r<B.=,t&>4;da,l;%,ur4á1U;co2LnB;o,t*;rBso;eg_^,iód9sB;o(Bpec3I;je,l;d=,go,is1Bla>o,n,rCsBt3$;a3Ko;a6i3;cEf2Vpon3rCso,tB;%,o$;b2Hd1iB;&2g1;c3Ié%o B;atlánt9pacíf9;a6eDiCoBube;che,vi8;nt&7ñ8;gBolít9um@9;a33o>o;aJeGiEoDuBús-8;eBj5n7;b+1Zr2.);n2tivo;emb?,n#aB)6/;!l2T;mbr%a,nCrBtAzcla;ca7;e.5s0P;drEe.r8go,míf#o,nDqui(_a,rCt#i20yoBñ%a;ría;g1i7;o,u4z%a;e,uD;aFeEiDlBás5íd5;ave,eB;ga6;b#1Scua28ngüí.0Ct*4;che,ngu0Fv0;do,(,va26;a)DefC*(0JuBúp~5;ego,ga6-io;a,e;be;de1LmHnB;cFfEglés,-iD.0]CvB;#(d#o,i1Y;gr4+ctu1I;a2Ao;%2*mK;&2Fid3;ag1p=so);aD#m%14iCoBí2K;mb=,sp~A;j8mml5;bBda,mb=,rry pott5;%a,~0V;aHeFig0oD)Bu0;ba1Ndo,mB;@Q;bBlpe;#n0i#^;melo,nBr3;!];+s,rP;aFe.ivAiEoDr3uBábr08;eBn#4;n2rzas `m0C;n7rma;li4n0W;br-0cha6lBrmacéut9;la,<;diLj#c14+f0mKnIquipHru03sBxam1;clavo,pEtB;aCudi0étB;-a;dí.Yn2;aBos8;>o,da0F;aje;%a,cabeza7s[a6trB;aEega;baja6ir,p+a7;f0Tt*i4;aKesIiDoCue$,écaB;da08;cum&t4n0;aDbuj0&2n#o,pu0T=ct*CsB;e$,posi1D;!a;gnóBm0;.9;`?lB*d1;lo;/s,$;aZ#e06h-XiWlUoJrDuBánc5;adB#6l15);#^,?;iF@5éDítCónB;-H;-aT;diB;/;m1.A;cKmGnD*d&Bs0C;adB;as;cejUductCtB;in3_buy3;*;%dDbu.ibC#>DpB;añ#o,u<06;+;%2o;he;aBi3;n,se;ne,udadaP;aBoB;!s;bQdáv5lNmKnJpGrDs8]drBud4;[,@9;-o;d&Aga,iCm1nBáct5;av4e;$;~B;[B;es;[X>ll5t0;iCpaB;(;^;culaKza6;da;#;[l#o,+;aC&efBi&e.`,o<;-M;n7tB$;iDm%;b01ccYdjeWguUiTlNmMnFrs&4spi)Ct&Byud0$;<7;doB;);[;a,iC]pasa7uB;ncD;mAv#sB;`B;io;[B;!es;%2bi3ig8;gui1iEmDtB;`,#(B;tiva;ir0u#zo;a7c0;%2;=;jeB;?;tiB;vo;id3;&2;];dom1oCuel8;a,o;ga7;do;&",
+    "Adjective": "true¦!1:#$%&()*+-./<=>?@[]^_`~:er,en,ro,es,il,lo,ri,ti,an,al,le,te,st,ci,ra,re,mo,vo,or,do,ar,no;0:MU;1:NT;2:NF;3:LW;4:NM;5:NO;6:MW;7:KN;8:L6;9:NQ;A:LU;B:MZ;C:NA;D:MJ;E:LE;F:L5;G:NE;H:G8;I:NB;aK0bIScG0dELeCWfBZgBBhAQi8Rj8Ikur1l7Um6Fn5Uo5Hp3Vqu3Tr2Ts1Et0Ku0FvVxeUySzQáOíLóKúJ;l+mFnEEt(;pAMs8;be3gn8nJ;fi[,tJ;eg3i[;>1g(,l2OrJs3Wto0ur8vi1;abe4i1;aJur1;[LQpoB6?goza0;#[,uJ;caB4gosla];nófobo,róDM;aUePiLáKíJ;tr8vi1;li1nda);ejFXguDkinGlGYolHrLsJtAu1]4zcIZ;iJuA;b/,go1;tuAulH;cto9XlMnezoGUrKsp#KJtJ;eLEus2;-4UdJsát(,t36;ad#5e4;lu1oz;cPgOlN~,q49*MsJ;.),cJto;oJón;!nNI;ab/,op98;liso/IEón;abBWo;u0ío;bG5lt?KPmbrío,nLrK<LZzbeJ;co,ko;b7Tug4D;iJíD1;f^me,v#sA;a0Ae02he,iZoVrOuLárta3éKíJ;mi1pDC;cni7rmLN;cuI8nI5rJ;bJco,í=D9;io,ulH;aKemCAiJoHHun7;)buMCs<;bajMXcMdicMCnKsJvieB;e3lúLW;qu(o,sJ;grKElúLUm08vM3;io,t9;/77n2rLscKtJ;.,ona7;a0o;_,e3;bK#0ll,n2%J;id8lD;eHNio;atrAba0mpPn7DrJs.6utEó*7;cMmóCBrJ;eKiJáqu8;b/,to8S;~,s8T;#Jio;!a;^Ar-a;iwVng34rJuL2í0;as7dío,t83;a0Me0Di07oYuKíIQóJúp#;li1rBP;ave4bUcSdReQfi>JFje2mPpKrc44sJt(;odicho,+tu2;#K@J;[,s9;!_L6fKiJOvJ;is9;iBQluo;#6o;co,l2];-D;&9iJulH;n2o;.JcampeEd&`%lLBmaKMu6U;pi0tA0;bO>.NlKmJn^5r1viéI6;brío,e3;aJemne,it0Qo,<3;!rJ;!ieG;!&,i=a;#KrJ;ehuGUio;a0b6;amDgNlMmKnJr6;ce3ieJRóBI;i2MpJ;/4áHU;vAEíc8;nificaHRuiDW;cQdPguOmiMnLpt$trEArKvJxuCñe3;e3(EM;b6e0io,?0;c(l5eg.Dsa2;cJd&nu1áL6;on0CáCC;nda,%;iHuGS;o4@toDPunda*DE;b6crSgrCSjElPmOnKrJ;_,?ce0;!gKju-i0o,tJ;afeJPiagJNo;*HuJ;i~lHín8;a48oa0;iKtGQvJ;aje,o;~,tGW;o,í/G;a0EeSiRoMuKápid5íJ;gi1;a0bJ_,ma0rCs5;io,%;b9VcMd6jLmKn7q1JsaJt9C;_,*0;-Fo;a,ibl-7o4;ie3ke3ocó;c5oja0;a01cXdWfUgSlR[2nPpLsponsDJtK]lu>onJ;`6;iC3rógH1;/2rJ;&KoJ;duG0;.DX^;aJomb?da;c$tIA~;aC0igiosF/0;ioJul3B;!nC;iK1/J;ct9jo,xi];on1uFR;e58honcho,iLo/KtJíp%7;-g2M(D5oCN;ct9to;$K0o;c6lJ;!eJi=a;nGs;dL),ncKquíd8%,sJ;o,tFX;he3io;icA;eJie2ímER;bequDchua,*1;a0Se0Ji0Il0Fo03rNuLáAVéKíJó=u[,úblEP;ca3o;ndu),tr8;d92#7lc3n+agu1rJto;iERo,p9OulH;acG0eViSoLáctI9óJ;diGsJximBU;pe3;bCJcedC1duF5fNg$9Zlijo,mLpKsp#-1<F5vJ;$iC0in98;$BiFuls9;eJiscuo,ot9;d6tJ6;a0&IWuJ;nd5so;e2mJn1X;aEL#JigG6;!a4os;cKdecGWmatu3r72sJvi5;$J7id$FXo,to,un2;o)mbi0urs9;bTdSlOpu0BrMsJtoHU;iKtJ;#iGQ@3;b9Z+v5;>0tJ;u2Uát(;a7iK]64íJ;c1UfaGga[,tDX;cJn4S;%[,ía7;#os5*1;la1@;aKeJ;beyo,n5;~,ye3;cu1gm8nIL;cu7GdunAClPnO^,queñNrLsJ;imGOqJ;ue3;la1m-FWpJson.&,t$e>B5ua0vHZ;etuo,/jo;a4o4ín;tá8Zúl54;iJu1;g%Br45;cífi7ga0lRmpHBrKtJuHC;#0r6óGY;aM>AdLejo,iH3+J;cuJsa0;l`I;o,us7;gJ/);uaJ;yo;aJ&F7me3;cJ+0;ieG;bRcPfiEUmnCHpMrKsc65toDEvJ;i0oid8ípa3;.,deHXiJto_xo;e64ginCun1;a7#aEEoKrFO+mG0uJ;&2lH;r3Bs8F;>Jhava1ul2;de5Zta0;eBlL@3sJtuBv6;cJo/2;e0u3;icuo,onG;aYeTiSoMuJíELómada4;c/JevF),m#os6B;aJó7K;_,rI;b8KcNmbE8rKtJva2;ab8Jo;cKmaJo&<,ueG;lIn1;^GE;i],tur0;pEt%geHC;cMfas2gKoJrv6Wto,ut3;gr-a4Zy^qG2;aDSrJ;a,o4uz7;&a*Fio;cGUpoliCGtMvKzJ;a@0i;aJie3;l,r3;.,o,urC;a0Ge0Ai05oUuNáxMédi7íLóKúl+plJ;e4o;r8Mv(;nJse3;im5;_,#2la2nMsJtuo;cKicJulmán;.IóEF;ul`;dKiJ;>pC;a0iA;deSlRnMrJzo;aKe0iJmEo,u0;b5Gs7;_,l;ocMtKóJ;ga[,to0;aJevidFJés;~,ñD;%[;da],&2;rnFs2;lLsKxtJ;e7(9Lo;mFógi0;-DitJ;`&;dMjE1nLrJt%politEJxicEJzqF1;id9BoJ;!vAO;^ItAu1;iJo;a,evAo;cYdXgVlSnQrOsNtKuJyDV;*BC;eJuD6;mát42rJ;iA~;cuEZiva;aga2i~4rJí2N;oquí,ón;cheGdBUifiD8so,uJ;eEVfacC0;aKig0)rquín,o,tJv2HéBJ;r18és;!yo;nJ%;o,éC9;eBVu3;ab3edBO;a02eYiRlQoNuKáct8íJúEV;m53qui1;sK<DLxemburJ;guD;iASo;buF4cJmb`1nge];.IoJ;!mBS;a0e0^E;bNgMmLnKs2tJ;#a*5ua0;_,eAgF0;p6ít%f&;e3ue3;-D#Jio,@4;.,+0;cLgKja0n2oF6tJ;?1ón;.Io,í1U;he3t9;cLdrEnKrgFs>],tJxo;#Cin5o;ceolad6Qu1;io,*móDN;aOeNoLuJóv$&;dJguetEnto4s2v$(;i4Sí7B;rJv$;da0;m#,ró4Z;cobKponJ;&a,és;eo,i0;be3d1GguCl19mp13nOrLsKt.iJzqui#d5;-73;abeDOo[rfo,?elí,óCI;aJla1N@dH;c3EnJ;io,í;a0Vc0Rd0He0Ff0Bg09h08i07ju=06m02na2o00quie2sWtLus16vJút(;as9#Já5S;so77;eKrJ;au<DDuBé3Xí3H;lQnPrJ;!ceN&EHiMmed6nKuJv$t9;rba0;aJo4;!cDYs;~,^;pt9;cDKs5;ec3VigBL;atKeJospe5M;ct8Mgu3nsa2r2;isfJuAT;echo;cuo,_3p^J;tu0;aLeKunJ;_,osuprBR;dia2nBrB;cuDJdu3;ifiCLo;>Ant#rum3C;abiD3u98;$uo,l&J?2;a,&;aLeK?rJun59;%jo;liz,*BG;me,nt(;quí3Psp#0AxpJ;#2)AB;eQiLoJu=*Cíg$a4;e7P)3nJ;&6;f#$c77g0o,sJviduC;cKtJ;in2;rJuAD;e2iD5;bi1fJpe5Zs4St#D4;$Bi8V;i4PoJruHul2ó[1;)3mpKnJrpAH;cluBexo,t%CV;/2r$2V;cabUdJl<9Wni4Ap%p6W;ecuTv28;`,eNoMrKuJío;ls9%;eJop6;s9v4E;rtD4sib/;*A;eNiKusJ;t@4;mJr6;itJ;ad5;gíJso;+[;eAón8;aZeUiSoLuKáb(,íbCTúJ;me1n94;e7go~<,m6Q?caCOér3J;>cu1lNmLnKrJ;izoAZr26;_,&2;ogQóJ;fo0)Gni[;aJgazán;ndD;d2Fndú,rsu2sJ;p-o0Dtór7J;br8chi9ClMrLt#oJ;_xo,gJ;én8;b6T[B;a1e0;bLlóKmbJr2;*H;f(o,ge0;ituClCF;a01eYi7FlWoVrNuJé3F;aK#rJipuzcoa0;e3(l4M;po,rdián,<m.J;<7;aLecoKiJose3ueB;eg5s;!la93rX;nLsKtJve4;is,o;iHo;!aJde4;di0;_,r1;aJobAút8;b3u7;nJográfAIr74=9;#Jui0étAH;.IoB;di6WlJrzo,scEucho;lLoJés;!rJ;%6Y;`1eG;a0Be08i02lYoWrQuMác(,éKísJ;icB0;rJ+1;r8t(;#BInKtJ;ur5;c4EdameJ&2;ntC;aLeKisEug5RíJ;a,o4]);cu3Vs7;ncKtJudulH;#0;&A1is8Eo,és;lclór9WrJ;mAni1;aKexi],oJ;jo,*1;co,mJ;$7íge3;b?_s,c+>Ndedig0eMjo,lLnJrme;aJo;l,n>#o4;ipi0ósofo;lI%;as,os;cKd#AliJm$in5o,%z;~,z;un1;lLmJríng8s>2G]r3U;iJosF;li`;),s5;br6conóm5Od16f14g13jecu73l0Xm0Wn0Sp0Pqu0Mrrón8s00tZu%peFvid7ZxJ;!acta,cW$2haViUpStJó97;eOin2rJ;aLem5ovKíJ;nse7;#7E;!ct9nj#Ft#rJño;&t@;nKrJ;i83n2Q;di1s5;#J@B;ime8Lto;guo,=2V;us2;elJ@t9;$<,so;#0rus7ér8;bel2cZ$YlWpPqui],tJ;aNel`,on6r1PuKánd`,úJ;pi1;dKpJ;$1;ioB;b/,_unid$se4n7tC;aNeLi*KlénJur6;di1;tuA;cJso;iCíf08;>Cr50ñolJ;!a4&;a],ovJ;a7e0;>A;aM/KoJue2;cDl`;róJ;f(o;ndina],s1W;iKíJ;]7;lib64~,v.6T;icKóJ;ni[;úr8;a0c-t9JdLemiGf#[,oK@ve6RtJ;e3usia=a;ja1rme4;oc85ó7V;ba?8Cis9;eJéctr5Z;ctJg49va1;^LróJ;f(o,nJ;ic1G;!.;eo,ipc6oí=a;ec0Uicaz,íJ;me3;it9;a0We03iPoNruBuJéb(;lLrJ;aJo;!de3;ce,zE;b/,)8Tmin3VrmiJ;_,lE;e73fUgTminu2oce5Kp)S@ct5sNur0vKáJ;fa0;#Ji0;sJ+1;as,o4;cMj84pJ+ntF;#BonibKu&tJ;!o;/4;apa>7P@2;ma1;itA~;#10uJíc21;n2so11; [da,b(,c08f05l03n01pZrYsJ]2;aVcRdiQemplPhon5MiOnu1o13pKtru41vaJ;li1;iLrJ;e3PovJ;is2;aN#2;#2;ea1;cha1;.LonKuiJ;da1;o77tH;zo;fo78p#>J;bi1;ech5;^+vJ@d82;as,o;so,+J;cu7D;gJicJ;ad78;$s9iniJ;+J;va;a0iduo;(;da;nDñi0;a1Pe1Gh18i14l12oXrPuLáKé/b@,óJ;[1nca],rn8;li1ntab3;`ta,ba0#1ltLrJ=od6ánt66;si,vJ;(0Jo;o,urC;-69ePiLoata,uJí3T;_,eJ;l,n2;ol),=J;a66iJ;-J~;a,o4;>4Hs6C;l0Km0EnWoVque2rLsJ;a7tJ;#a;a5ZdRea0int6nu1pP@Kso,tJuñD;a4e3To4és;ctLspoJ;ndiJ;$6Z;a,oJ;!r;^AulHór8;$2;a1(/4Q;rde6O;cZeYfWj68[v6Ko5WsOtLvJ;eJulB;rBxo;$2iJ;guo,nJ;e4Vu5;aO#v6QiMpLtJult9;-6LitucJ*28;ionA;icuo;d#J=3S;ab/;bi1nguJ;ín8;^JuB;me;xo;i$zu1@2;`3F#30pKunJún;&,i=a;lKos<J;la0;eJi4R;j5t5;e1RoJ;mbiJniA*1;a0~;aJo2Más2Q;nd&30r5;clóp8eLlKm`rErcunv16vJ;(I;ia1;go,ntíf2LrtF;aOecMiKoJur3;),%;f5BlJ~;$5lE;he0oJ;!s)va7;rJto;%,t#;lPnLrJ;cJebrA?1<3;-F;s9trJ;.IoeKíJ;fuGpe2;u%p8;&<,tíbe3ulJ;`;bezEduc02l01mYnWpSrNsLtJu2;.Jól41;án;e3tJ;ell3Fo;act#ís1Oc3RnMoK%ñe3tJ;ag0Qujo;!lJ;ing6;í]3;aKit.J*0uchi0;!i0;cJz;&;-8c#í3Ji0o,sa1toJ;nDr;boKpeJ;%,si0ón;ya0;cár8i25[,];ifol6o;a0Ie09i02l-ZoVrOuLáKíJúl13;fi1pe1;rba3sQva3;$Kfo,rJ;_,guDlE;!a4o4;a],eOiKuJ;jo,s0Eto;llLtJ;a0ánJ;icF;-<;tEve;goLhem6mKni2ol3BrJsn6to,vi0;goñE?cho;bo;ta0;cK_,quJ;e>0;a4o4uz7;eMlbLnaKrJz`3;ma0;*a;aí0;)rruBnJ;veJ;ni1;a2lQnMoc6rJ;b#12ebKlJ;inD;#;eKig0éJ;]);dic0WfaJ;ct9;ga,);b(P(NjFldMrK=Jyo;`1o;a2bu1cel0X%Jí28;co4;ío;`J;ín;on6;b3Hc36d2Xe2Vf2Rg2Nje2Ll21m1Nn0Yp0Squ8r08s03tXuPvLzuKé@5ñeJ;jo;caLlI;aL$J;tuJ;@3;n2G%;dP=NtJ;oKóJ;c1Tg?fo,~m5;g&t2JmJp%pul0N;ot9;e3%húnJ;ga3;az;eMlánLrJ;acJevi1oz;+];+7;n2o,rJ;>ope2Jr35;&MiKtu2íJ;nc%0;duo,lv&tJr6;?1;i0^;aZbYca0duo,$WgSio,mRqueológicQrNtJábiG;eLifiKí=J;ic5;>C;sa0;ep$Ki&2XoJ;ce3;+1;os;$6;eKiJ;];li0nJ;+0;is7;co;ór8;gKm8uJ;ca0;onD;aKuJóc*fo4;&2;iLrJ;$J;<;sa1;a03cho,d00eZfiXgWhid3iUtMuCáLóJ;maJni[;);)G;eNiJ;aér8c1KguFsubJ;ma0S;a4o4;eo;cK*J;^I;&9;ma1sóJ;t%po;evi0)sajEos2;b6t*E;ón;jo,xo;.uz,i0^J;?0;ho;e0Ulfabe2rJ;-ja1quJ;isJ;ta;aSbiM#iK^Jpli5;fo;cJnd6;-5;dieMeKgJ;uo;ntA;.;=3;%;bL_,rJ;go,(lJ;a,$2o;/;a01bZcaYdXeSfonRgOoNpi0tMucKócJ;to0;inóJ;ge0;a4#0o4;ca1;eb?KonqJ;ui0;ica;si0;gMj-dLmJnt0W;-Ján;a4&;*0;@;ea0;li0;-Di0;és;_,~;d@J~;za1;iLrJu_4;adeJio,ícola4ó~[;>1;ta1;ga0icKoJ;rtu06;io05;~;%b6;io;ecQiNjMmini=?+vLul2vJ;#B;so;a4o;un2;cKn<J;la1;ionC;ua1;ampaSep2iaGoOtLuKér*J;[;miQ;iv5uC;.I;!&;gJ?zoM;ed9;go;to;na1;neTo*gSrumQsOuJ;ndKrJ;*1;-J;<4;!s;olut5ur1;a,o;ad9;^;$;ga1;_",
+    "City": "true¦alexandria,constanta,genève,h6i̇zmir,kobe,londres,m5n4p2qui3rosario,s0;a0ydney;lvador,ntiago;erth,or0uebla;to;ew york city,is;edellín,oscou;amil0ous0;ton",
     "Country": "true¦:!1:#$%&()*+./<=>?@[]^_`~:am,na,ni,ar, a,la,ab,ro, y ,ir,al,et,ne,re,da,ap,ci,ur, s,in,at;a0Le0Fi0Bk&i,l04m02nToMrHs6tiawuk,u4y2zenút,á1í0ú?p;l#,tiah;@$c,ma$p;aug0tic $]t2;&[,^u;)vut,ruan,taun0ásib-04;av;a7e4o0éd<gnU;<2ce^r#,d0j*_esí[;*rS`u_0;eb&á_ot&ime,o@tse;![;l1ta0ve`.)bóts/cD;rime b&a24ts24;aw,lehcyes;mahM%1r0vidl#;omoc,udnoh;@$rg_<.=>]v8pilif;a3egín,o@2ssu,u0;pag%s,s led 0;aXn1V;uce,v)s le;csagad#,tac;c5d`u o%er,g3n1rgen=nom,saf(%krub,t0;osel,pige;*íl,/#0; $s;*ot.@di%rt,noc led(]0ot,rubmexul;l1Utárcom0K;anóm,ixém;emey,i6á1ínQó0ú?mU;bag,mo)sApaj;dus,mo,ri,t0yi*?za;si0ub;jazak,k1n0ugG;agfa,emkrO;[,ebzu,iy~;=sn=hceil,ér0;*;an0odg%k1E;/us,teiv;a3e&2i1)hsr#0;_<1;fr# ed 1Bsa5;si;g1i+tauce 0pen,t>i+ +mit;ae%N;e>s,ut+p;dn^Vt1u<#,yif,énu0;rb;*i0ubiy;rik;]l4d?v ob8l3picnírp.émot oAr2t+n led(1u0;b*miz,qibmazom;e+c;iovi'd =oc,p0;ihc;eb;buc,c0Qd0Me0Jg0IiCk$l /s,lAn5om4r+d$,su,t3ug&acKyobm2zius,í0ñ[T;cul(tn3poite,rgnuh,uqr0;ut;ac;iduas(ibaZlT;as;a2i1oel &?0utuf d$_il)w;is;hc,t>gVvogez?h-a`s6;]0hg,ust5y2;%mod0Prfaort>c0P;#=a0euze>v,og$;ug;bZcXdnTlOn9r5s2uqavFv0;adlOil0;ob;<Heno1^0;!+leI;d%,r]m;agl2e0is,tM;bCg0;`;ub;a7e4o0;dec# 2l1t0;el,se;op;ed08;k,mBv0;ol0;se;b5d+j,m3rcu,t/u2ut1zn0;~;il;#;e1r0^;ib;);a2eg1ogn0;om;ra;mos,rt0ti;sua;<0i;i1n0si;if;~,zaK;aorc,e0$rf;rg,us;i3m1r0;es;a0olI;g,z;l,m0;an;eu+n,not;%ug0rt/e;!(veun(úp0;[;a$rg,$1ubr* y(ugit0;$;gu,l0^;ez(veun,ri;ehc8i0r#a%d;#6gléb,%mod,r0; 3ema fo_=~s2f0;ád0;us; d=`u;~s0;oc;aj;(]l0;búp0;er",
-    "Place": "true¦aLbJcHdGeEfDgAh9i8jfk,kul,l7m5new eng4ord,p2s1the 0upIyyz;bronx,hamptons;fo,oho,under2yd;acifLek,h0;l,x;land;a0co,idCuc;libu,nhattJ;ax,gw,hr;ax,cn,ndianGst;arlem,kg,nd;ay village,re0;at 0enwich;britain,lak2;co,ra;urope,verglad0;es;en,fw,own1xb;dg,gk,hina0lt;town;cn,e0kk,rooklyn;l air,verly hills;frica,m5ntar1r1sia,tl0;!ant1;ct0;ic0; oce0;an;ericas,s",
-    "Region": "true¦:!1:#$%&()*+-./<=>?@[]^_:na,ra,at,ro,ac,ni,oc,re,sa,tn,an,en,il,uh,im,hs,ah,ci,rb,ss;0:1V;a0Uc0Qd#l0Me05gn02h00iXkUnOoJrHsBt6u5xe_4y1zurca8;d#m&n,e2kcu.ek,li]s,n1r.ev*;(sut,oxas;rrTs+j04;e,us;ohziZs#g;a$jYe3i$y/,nom2u1;]tc<n*,v/J;+v;hlys,sr1;emos,od;a3d2e.e=(-uga,i1ole&m,ttes>ca_0;a+g -)m,o)lli;eY#ld?;cet(az,p2s#k1xet;!$;a0F=uam%;?h-k,oda^al d# d#ld08up1;gnHin0;[#r0c3da&l*,g2hadi,i1or a#t)uq,$te+uq,taujaK;ho,$.o;ladih,#rud;ixemLs1ubm/+p;ab%,=aj;a3eme^,isn*siw,o1;el ove1ge&,k3t03;un;cao2gi2ht-j8ijuf,n>,t(1>]s,wehctak-s;uy;hc?;]wsnu^Dlof1rC;f1&n;us;[g)q,ep,ha@j2iaw[,ppi_i1ruo1sotop siul #s,xg#ij;_?;ar;a1sedarp $t1;tu;?oyw,odg1;#1;ug;e_<nGhcepF)0r3t%s kr1uq-b;oy1; w<;awalBi@1;(#l,d&f9egdi^Bk6m[g)5n4pm[3+tsec1ybrA;i1uolg;el;! w<;l*)l,otpma4;kcub,tton;]wrE&y1;! 1;htrZ;f%s,t+h,xo;ed;m(;et;d3s1yr0;i 1nee4;d$wde ec)rp,edohr;nuofw<;d not2ebe1;uq;g)@1;aw;botin0cZdX@ido,iLkIlHmFn6ol/Or5t2>a>1woi,yhd0;ihc;o1+bE;kad6s<n1;?;aec,th-$h0;a6i1l>k,ozi$;lo$c2$t( %n1;as; ht1;rCu1;os;i2$p,.1;om;d),siuol;aba1=Lohalko;la;(xalt,i>aJ;%/r2-1;la,^F;ak;bmul* @itiBg&eg,hAn4r2t*s av1;on;av8bmuc,eb1;is;a3igriv2&f=(1;! aj5;! tsew;ms2vlysnn1;ep;%;ab;^;av1i&lf;<;axao,isr1;*;am",
-    "FemaleName": "true¦!1:#$%&()*+-./<=>?@[]^_`~:an,el,na,le,ie,en,is,et,ri,in,ra,da,on,er,ia,ey,la,yn,ma,ce,ta,il;0:FV;1:FZ;2:FO;3:FA;4:F9;5:FP;6:EO;7:GC;8:EW;9:EM;A:G8;B:E2;C:G5;D:FL;E:FI;F:ED;aDZbD1cB8dAIe9Gf91g8Hh83i7Sj6Uk60l4Om38n2To2Qp2Fqu2Er1Os0Qt04ursu6vUwOyLzG;aJeHoG;e,[,/;lG%;<,^;<,/;as7EeHol1TvG;+9=B8;&0s)3;#8)dBMhiB3iG;lInG;if3AniGo0;e,f39;a,h$mi0lG^;a,ow;aMeJiG;cHviG;#9X)FY;kCWtor3;<,l^,nus,rG;a,nG=ica;a,i_;&GnesE9;nDIrG;i1y;aSePhNiMoJrGu6y4;acG0iGudy;c3%,sG;h9M`;nHrG;a,i;i9Jya;a5Iff#y,%,s5;al3eGo^si0;a,l^,o6Xres1;g#,o6WrHssG;!a,(;eFi,-7;bNliMmKnIrHs5tGwa0;?0um;a,];iGya;a,ka,s5;a4e4iGmC7/;!ka;a,t5;at5it5;a05car&t2Ye04hUiSkye,oQtMuHyG;b~,lvi1;e,sHzG;#2T+9(,y;#Gi7;!a,e,nG;aEe;aIeG;fGl3DphG;#2;cF5r6;f3nGphi1;d4?,ja,ya;>4lv3m=1nGobh#;dy;aKeGirlBIo0y6;ba,e0i6lIrG;iGrBMyl;!d#;?,lBS;ki4nIrHu0w0yG;[,%;i,&A=,r=;a,<,?,nG=;a,=;l5Yre0;bMdLi8lKmIndHrGs5v#%E;aEi0;/,y;aGi4;nt5/;lBKome;e,(;.1-0;a02eXhViToHuG;by,thBH;bQcPlOnNsHwe0xG;#93(,y;aHeG(,lC;#n7ll1^rBCtB;!lGnn1;iG];e,nG;a,d7W;<,i,%;#8;h$53io;b.,>B];a,cGkki,%,`;h$&,ki;ea,i#n=,oG;<,n12;#0bIgi0i0nG`,y0;aGee;!e,`;a,eG;cca,kaE;chGe,i0mo0ndi,qu$,vDy0;a$,$Gi8;!e,&;e)2?0;aMeLhJoIrG;iGud)_;sc~1Uyamva8;lly,rt3;~ome0oebe,ylG;*,l*;arl,ggy,n$ope,r6t4;ige,m0Fn4Oo6rvati,tHulG;a,+9.1;-cGsy,tA5;a,e,?;c`v3deHfATlGphAT;a,ga,iv3;l3t9;aQePiJoGy6;eHrG;aEeD^;ll1mi;aKcIkG[,%,s5`;iGki;!`;ho&,k8AolG;a,eBE;!mh;l7S%,r*F;dIi^,nHomi,`G;li1s5;cy,+9;eAiCL;a01ck)z2eViLoI-g%y#i,u-$,yG;a,rG;a,%,t&;i4ll9UnG;a,iG;ca,ka,que;a,chOkaNlJmi,nIrGtzi;aG?m;!n8;a,dy,>va,h,n2;a,dIica,lG;iGy;c)t,e;red;!e6;ae6$3G;ag#,gKi,lHrG;edith,*Fyl;#2iGliF;nGsAJ;a,<;!#,h#;b08c9Bd06e,g04i03l01nZrKtJuHv*,x85yGz2;a,b$l,/;de,rG;a,eD;h74~8t2;a,cSgOiJjor2l6In2s5tIyG;!aGb+h,jaAlou;m,n9P;a,ha,i0;!aIb$,eHja,lC%,sGtza;!a,ol,sa;!l06;!h,m,nG;!a,e,n1;arIeH(,oGr3Kue-9;!t;!ry;+3IiB;$Gi61y;a,l1;dG=,ue6;akr#By;iGlory;a,ka,n8;a,re,s2;<Gg2;!l2W;alCd2$Gge,*=,=0;eiA.1];$,&;a0Ie08iWoQuKyG;d3[,nG;!a,dHe9PnGs@;!a,e9O;a,s@;#n,cJ$IiFlH%,pGz;e,iB;a,u;a,[;iGy;a2Ae,l25n8;*,l1GrHtt2uG;$6*1;aIeHi7%,rG;a6Xi7;&i,n1tB;!.1;aQbPd3lLnIsHv3zG;!a,b+h,+9z2;a,+9;a,dG;a,sGy;ay,@,i,y;a,?IlG;iGy;a8De;!n4F;b7Q>ty;!n5Q;aN<,e0iL[,nKoIslAOtGx2;iGt2;c3t3;[,nG/;a,(,o4;a,or1;a,gh,[G;!ni;!h,nG;a,d4e,n4N;cNd=7Pi6kes5rMtKurIvHxGy6;mi;>n1.3;a,eG(,];l,n;as5*5oG;nya,ya;a,*F;@,(,y;aZeUhadija,iMoLrIyG;lG/;a,ee,(;*tGy5A;a,),iGy;!e,n48;-,urtn@;aM>L&y,mIrGzzy;a,stG;),.;!b>lG;eGi,y;e,y;a,stD;!%,/;$6MiJlInHrG;a,i,-;d4%;@,i,l9Ns2y;/,s5;c@,i5UlO^6nyaku^-,rMss5JtJviByG;!e,lG;a,eG;e,igh;a5CeHhGi3PlC-0y;ar5A>5A(,&Dr9Cy;!l]70;a,),iGl4T];!^,n31sF;eigh,i,l2;a04eV~ToMuG;#KdJliGst54;aHeGsF;!nAt0W;!n8U;ith,y;a,iB;!#Lc$Cd5S$&,h#6FlJni,sHva0yG;a,_;eG(;fi0lCph4V;eG(;),n1;!a,e,n36;!i#,lG;!i#;#L&0nIrHsG;ica,sica;i,-;!a,$&,if>,nG;a,+9iGy;!e,f>;a,e6ZiHnG;a,e6YiG;e,n1;cLd1mi,nHqu$iAsm.2Uv(4yAzG;m.7;a7eHiG;_,e,n1s;!lGsFt06;e,&;.Hk2lCqu$G;.1];<,`;<,lPmNnMo0rLsHvaG;!%;aHiGob$;do4;!b$Gdo4;!a,e,l2G;)1i0^;a,di4es,g-d;$8ogG;)1;a,eA?0o0se;aNeK~HoGyac.th;ll2rt)se;aHdG[H;a,egard;ry;ath>,iHlGnr(tBrmiAst>;)24ga;di;i&y,lKnJrGtt2y&y,z$;iGm=y,-4D;+G;!te;aE%E;@,l2;aYeTiOlMold12rIwG;)G]+h;!dolC;acH+G*$8;a,chD;e,(G;![;adys,)Gor3]*;a,<,%;aJgi,lH%,ov6Ys$G;a,e,&;<,liG;#;!n0;mYnIorgHrG;ald33i,m2Rtrude;+9i0;a,eG%;s*,v(ve;b-$3C~,&,rn+,y&;aReOio0loMrG;#He8iG;<,e8;!cG;esHiGo*e;n1sca;!ca;!rG;a,)_;lHrnG;!#8;ec3ic3;rHtiGy7;^;ah,/h;d0Fi&DkBl00mUnid,rRsMtLuKvG;aI$HiG;e,`;.0A];!ng$2F;g)i1[,ni_;h$,`;me/l8p>#JtG;eHhGr$6;>;l2Mr;za;iG^,nest27];cGka,n;a,ka;eJ~ImG;aG(,y;!liA;ee,i1y;lG/ld;<,y;aTeRiMlL^,no4oJsIvG;a,iG;%,/;a,(;iGuiG;se;),(,y;a0c3<,nJsGzaH;aGe;!beG;th;!a,or;#or,nG;!a;.1%;),iG%,wi0;e,th;aWeKiJoG;lores,m.ique,n2XrGtt2;a,eD*,[,othGthy;ea,y;#08%E=Ax2;#PbOde,eNiLja,lIm+r3nGsiree;a,iG;_,se;a,iH[,orGphiA;es,*;a,[h;dGrdG;re;!dee,%;!b29o/E/;a,d4nG;!a,e;hl3i0mMnKphn1rHvi1TyG;&,%;a,by,cH?,lG;a,)1;@,(;a,+9iG;!ca,$17ka;arG?;*;a0Oe0Lh03i01lToIrH]G;di,th3;*2Ay03;lOnLrHurG;tn1B;aId26iGn26-A;!nG;a,e,n1;!l1Q;n2sG;t#Gu$o;_,za;eG&D;),t9;aIeoHotG;~de;!pat4;ir7rIudG;+9iG;a,ne;e,iG;_,sX;a4>4ndG;i,y;aPeMloe,rG;*HyG;s`l;sy,tG;aH),iGy;!#1e,n1;!l;lseHrG;!i7yl;a,y;nLrG;*JlHmG;aiA;a,eGot9;n1t9;!sa;d4$&,tG;al,$&;cGli3E;$3~G;e,?,y;iXlWm~VndUrNsLtGy6;aJeIhG-0;>G&DrCy;.1;-0;li0-0;a2FsG;a2E(;a,iLlJm$IolHrG;(,ol;!e,.1];!a,[;a,eG(,y;ne,y;%,sF;a_,i_;a,e,l1;*Bl2;tlG;.,];arb0CeYi#XlVoTrG;#dRePiIoHyG;#0nn;nwCok7;#2NdgKgid,tG;n@,tG;!aHnG;@,i,y;ny;+G;!t7;#0e,nG;<,%;i7y;bbi7nG;iBn2;#cGossom,ytG;he;ca;aRcky,l.8niBrNssMtIu[EvG;!>lG;@,y;hHsy,tG;e,i0Zy7;!#G;(,y;!(;nGt5yl;adHiG;_;+9iA;!t-G;_,z;a4(,/;aliyah,b24d1Lg1Hi19l0Sm0Nn01rWsNthe0uJvIyG;#Ges5;a,%;a,-l;drIgusHrG;$3;ti0;a,@,i,y;hHtrG;id;aKlGt=;eHi7yG;!n;e,iGy;gh;!nG;ti;iI&HpiB;`;),n1t9;#19$G;&;aYdWeUgQiOja,nHtoGya;.+9n3;!aJeHiGmI;e,ka;!mGt9;ar2;!b$HliFmT;sa;!&;ka,sG`;a,sa;$G(;a,iG;a,ca,n1qG;ue;!t9;te;je6rea;[;bHmGs`s3;ar3;$;aIb>H$3iGy;e,%;!ly;l3n8;<;aTba,eNiKlI^,yG;a,c3sG;a,=,sa;iGys=;e,s=;a,cH%,sGza;a,ha,=,sa;e,?;c3*5jaI%,ssaIxG;aG?;!nd4;nd4;/;?;i0nHyG;ah,%;a,*,%E;c5<,&DmLnslKsG;haElG;.GyW;g,n;!h;@;ee;);at5g2nG;es;(;ha;aVdiS$LrG;eIiG;#L)G;a,e,ne;#0;%;aKeJiHyG;nn;a,n1;a,e;!ne;!iG;de;e,lCsG;=;];!lG;iA];ne;agaJbHiG;!gaI;@,i7y;!e;~;ah",
-    "MaleName": "true¦!1:#$%&()*+-./<=>?@[]^_`~:an,on,ar,er,is,nd,as,en,st,ie,ri,in,ol,ha,al,us,th,or,il,nt,le,ia;0:C9;1:BG;2:BX;3:BO;4:B0;5:BU;6:AO;7:9Q;8:B8;9:AS;A:AJ;B:9D;aB0bA4c93d84e7Ef6Xg6Fh5Vi5Hj4Kk4Al3Rm2Pn2Eo28p22qu20r1As0Rt07u06v01wOxavi3yHzC;aC]0;cChid,ne;hDkC;!%y;%50&y;*s2i,oDuC;sEuma;nFsE@C;oCsD;uf;ef;at0g;aKeIiDoCyatt;lfg#g,odrow;lCn1O;bEey,frBFlC;%d,iC;am,e,s;&t,ur;i,)e7sC;!l6t1;de,lDrr5yC;l1ne;lCt3;aBy;aF&n1iC;cD>0nceCrg^,va0;!_;+te,t];l+t<48nBughn;lysses,sm0;aUePhLiJoFrDyC;!l3ro8s1;av(,eC(t0oy,um0;_9Ev],y;bEd7TmCny;!*,mCoh%u;*o,.,y;i*,y;mCt9;!my,o[y;adEeoD~go,omC;!*;!d]e;!de9;dFrC;+BrC;#BeCy;ll,nB;!dy;dgh,ichi,nn3req,ts44;aRcotPeOhKiIoGp+c3tCuraj,ylve8Dzym1;#EeCu%t;f0phABvCw%t;e56.;!(law,l6;lom1nny,uC;`yma8ta;dCl*,m1;!n6;aEeC;lCrm0;d1t1;hid,ne,qu0Uun,wn,y8;am9b*ti0kou,lim,rgio,[,ymour;!tC;!.,y;lDmC_<o,qib,ul;!mAu4;ik,vat]e;aXeThett,iPoGuDyC;#,ou;b6IdDf9p&t,ssC;!elAF;=ph,y;#,bJcIdHel,geGh0l#d,mFnEry,sDyC;!ce;coe,s;?d,nA;#,eo;lio,r;e4Qg3n6=fo,/go;co,ky;bAe9R;cCl6;%do,c5LhDkC;!ey,.,y;%d,.;gDid,ub5x,yCza;#sh,nT;g.,iC;n?d,s;chid,fa4lEmD)Cp>4s>d,ul,ym$d;?9V=ph,y;iro,$;f,ph;+t2<C;cy,t1;aGeEh^Di&re,=,reC;-1;!ip,lip;dro,rcy,tC;%,e2V;blo,draig,t44ul;ctavio,liv3m93rGsDtCum%,w5;(,to;aDc%,vC;?do;ma;i,vK;a[KeIiEoC;aCel,l0ma0r2X;h,m;cDg4^o,kC;h^,=a;h=*,kC=*;!=*;?,d,^,ls1vC;^`;#Cy;!a4i4;aXeUiLoGuDyC;`s,r1;>mDrad,-aC;fa,p>;ed,mG;dibo,e,>mE(es,_DsC@sa;es,he;e,y;ad,ed,mC;ad,ed;cHgu4kFlEnDtchC;!e7;ato,ik;ho@e,o04t1;e,=C;aj;ah,hCk6;a4eC;?,l;hDlv2rC;`,/7v2;di,met;ck,hOlMmPnu4rIs1tEu/cDxC;!im^i#89we7;e,io;eo,hDi*,tC;!eo,hew,~;eC(;@,w;cEio,k83lDqu(,s>7tCv2;i2Hy;<,$;!el,oL@;achCc=m,ik;ai,y;amCdi,moud;adC;ou;aReOiNloyd,oJuDyC;`,)1;cFiEkC[3;aCe;!s;gi,s;*,~C;no;g0nn.,r+EuCwe7;!iC;e,s;!zo;am,$4;a78evi,l#d,nD$C-3vi;!a5Yel;!ny;mDnCrry,ur4Rwr4R;ce,d1;%,$t;aJeE>`d,iCr(t4Tu46y`;&0p,rC;by,k,=los;+0iFnCrmit,v2;!dDnCt5A;e[,y;a7/ck;r,[;nata,rC[em;im,l;aZeRiPoEuC;#,liC-2;#,@;aqu2eKhnJnHrFsC;eDhC~h,ue;!ua;!ph;dCge;#,i,$;!aCny;h,s,[4V;!a[4U.,nA;!l,sCy;ph;#,e,mC;!mA;d,ffHrEsC;sC@;!e;?d,emDmai8oCry;me,nimo;~h,y;!&y,rC;ey,y;cId5kHmGrEsDvi3yC;!d5s1;$,p3;ed,od,rCv(;ett,od;?,es,(1;e,ob,ub;k,ob,quC;es;aObrahNchika,gLkeKlija,nuJrHsEtCv0;ai,sC;uki;aC>0~h,ma4sac;ac,~C;h,s;a,v<Cw2;!g;k,nnguaq;!r;nacC];io;im;<,n;aKeG<ata,oEuCyd%;b&t,gCmb&to,sE;h,o;m3raBsCw%d;se2;aEctDitDnry,rC;b&t,m0;];[;bLlKmza,nJo,rEsDyC;ato,d5;#,s0;lF=d,rEuCv6;hito,ki,tC;a,o;(1y;#,ey;k,s;!im;ib;aReNiMl+LoJrFuC;^l&DsC;!tavo;mo;aEegCov3;!g,]C;io,y;dy,>m,_;nzaCrd1;lo;!n;lbe4Ono,ov#ni;ne,oErC;aCry;ld,rd4S;ffr6rge;b/4l5rCv2;l#d,r3C[,y;aReOiMlK]r0HrC;#EedCitz;!dAeC/ck;/ck;cEkC;!.,lC;<,yn;esJ(C;!co,zek;etch3oC;yd;d4lC$n;ip;d&iDliCng,rn#do;pe,x;co;bi0di;%ZdUfrTit0lNmHnGo2rD-eb0[0uge8vCym5zra;#,&ett;gi,iDnCr=,v2w2;e-44.;c06k;och,/que,zo;aG&FiDmC;aFett;lCrh0;!io;s1y;nu4;b&t,d1iFliEmDt1viCwood;n,s;&,o;ot1Ts;!*,jah,sC;>;a2+;!dAg%,mFuDwC;a25<;%C;do;$d,u);l,nC;e-;aYeOiLoFrEuDwCyl0;ay8ight;a8dl6nc0-2;ag0ew;m<icGnE/0ugDyC;`;!l*;!?d,nCov0;e7.,y;!k;%muDeCll1$,rk;go;id;#Jj0lbeImet/9nG$,rFsEvDwCxt3;ay8ey;+,<;>wn,m$d;ek,/ck;(,nCv3;(,y;rt;!dC;re;lLmJnIrEvC;e,iC;!d;+,iEne7rCyl;eC<,yl;l2Wn;n,o,@;e,i4ny;iC$;#,+,$;e,lC;*;a07e05hXi%0lMoHrFuDyrC;^,@;rtC;!(;aC(tob?;ig;dy,lFnDrC;ey,neli9y;],rC;ad;by,e,<,l2t1;aHeEiCyJ;fC_;f]d,t1;meDt9velaC;);_;rEuDyC;!t1;de;+B;ce;aGeFr(DuC;ck;!tC;i0oph3;-3;d,rlCs;eC.;s,y;cCd/c;^;lFm&1rC;ey,lDro7y;ll;!os,t1;eb,v2;%03eV^UlaToQrDuCyr1;ddy,rtJ;aKeFiEuDyC;#,ce,$;ce,no;#,ce;nDtC;!t;dDtC;!$;#,$;dD)C;+,$;!foCl6y;rd;bDrCyd;(;!by;i8ke;?,lA;nGrCshoi;at,nDtC;!ram;aC.;rd0T;!edict,iDjam2nA;.,y;to;n6rCt;eCy;tt;ey;%0Yb0Od0Kgu-2hm0Hid5j#i,l00mYnQputsiPrGsaFuDveCya0ziz;ry;gu-9-2;@;hi;aJchIi4jun,maGnE$,tCy0;hCuro;ur;av,oC;ld;#,);el;.;ta;aq;dHgel06tC;hoFoC;i8nC;!i03y;ne;ny;reCy;!*,s,w;ir,mCos;%;#,bePd5eJfGi,lF$Eph$It1vC;aN<;$;so,zo;#,+;$DrC;edQ;so;c,jaFks#dEssaFxC;!#d3;&;%,&;)C;ro;rtI;ni;+;ad,eC;d,t;<;aD=fC/0vik;!o;mCn;!a;dGeFraDuC;!bakr,lfazl;hCm;am;!l;?lFel,oulaye,ulC;!lDrahm0;#;ah,o;ah;av,$",
-    "FirstName": "true¦:aFeBholiHlem,n5ol7rialb,si4y0;aGbleGdissac,e0llen,rrF;rbua,s0;a0lD;c,k;rk,xela;a2niuq,o0wahsal;i0v2;ram;g1v0;ed;er,rom;duj,i1n0;er,neyehc;m0ssej;aj,maj;e1rdna,ttayn0;ek;hs",
-    "LastName": "true¦!1:#$%&()*+-./<=>?@[]:an,in,er,ns,li,ng,to,va,il,es,ar,en,hi,ch,ss,is,rn,as;0:2Z;1:36;2:34;3:2A;4:2T;5:2V;a36b2Wc2Jd2Ae27f22g1Wh1Mi1Hj1Bk14l0Wm0Mn0Io0Fp04rXsMtHvFwCxBy8zh6;a6ou,u;),o;a6eun2Pos=da,un;ma6);da,guc=,mo*,sh1YzaQ;iao,u;a7-6o4right,u;(36s2;gn0lk0),t#abe;a6i+ldi;?-jev,zqu1;a9h8i#,o7r6sui,u[0;#,yn@I;ls*y,rr.,th;at>0omps2;kah0Snaka,ylor;aD>Cemjon3=mizu,iBmiAo9t7u6zabo;/1l(v#,zuD;a6e$0;l$,rm0;sa,u4;[3th;l+,mmo&,)h;midt,neid0ulz;i*,n7sa6*;ki;>1dL*s,z;amBeag#,i9o7u6;iz,sD;b6dri1JgIj],m%o,osevelt,?i,ux;%ts,$s2;c6v%a;ci,h/ds2;ir1os;aEeAh8ic6ow1W;]6hl0;so;a6-(ps;m,n1P;d%s5et8r7t6;e0Lr3;ez,ry;%s;h1Xrk0t6vl3;el,te0H;baBg09(veiZr6;t6w1K;ega,iz;a6e-s2guy5ix2owak,ym#;gy,ka6;ji6muU;ma;aDeBiAo8u6;ll0n6rray,?ol$i,ñ6;oz;l$a,oIr6z/t;al.,eau,r@;hha-3ll0;rci0?i6y0;!%;eVmmad3r6tsu06;$,t$1;aCe8i6op1uo;!n6u;coln,dholm;fe7n$,r6w@;oy;bv6v6;re;mmy,rs5u;aB<nedy,imuAle$,o8u7wo6;k,n;m/,znets3;bay6+cs;]Y;ra;hn,rl9*,ur,zl3;aA<9ha4im<1o6u4;h6nYu4;#6&2;?2;k$s,s5;cks2&se&;gl.i9ke8noue,s=k7*,v#o6;u,v;awa;da;];aBe8it>cock,o7u6;!a4b0ghNynh;a4ffm#n,r+t;m$gw7nde6rM;rs2;ay;&5rrPs7y6;]D.;#3=6;moI;a9-,o8r7u6;o,ti%r1;ay(4ub0;m1nzal1;nd6o,rcia;=;%9lor8o7uj6;ita;st0u[i0;.;n#d1;d7$steGsposi6+K;*;@2w/ds;aBevi,i9om$8u6;bo6r#d;@;gu1;az,mitr3;ov;nkula,rw7vi6;.,s;$;aFhBl/kAo6;h5l6op0rbyn,x;em7(6;&;#;!e;#8e7iu,o6r@te&5u4we;i,),u4w,y;!n,on6u4;!g;mpb7rt0st6;ro;ell;aBe8ha4oyko,r6y[e;ooks,y#t;);ck7ethov5nnett;<;%,ham;>,h8-ey,[6;.,i0;%;k,);dDl9nd6;%s6rA;<,on,s2;on;eks7iy8+r1;ez;ej6;ev;ams",
-    "Person": "true¦!1:#$%&()*:in,er,an, ro, w,es,ar;ashton kutchRbQcLdJeHgastMhF#ez,jDkClebron jam),mBnettIoAp8r4s3t2v0;a0irg# maF;lent#o&ssi,n go3;h$)a may,ig$(oods,yra b%ks;addam hussa#,c*lett joh%ssIlobod% milosevic,uA;ay&m%o,e)e(ith$spoHo1ush limbau0;gh;d stew*t,nald0;#ho,o;a0ipI;lmHris hiltC;prah(#frEra;)siaen,itt&mnDub*ek;%ye()t,ief$ suth$l%d,obe bry%t;aime,eff$s8k&wli0;ng;alle b$0itlBulk hog%;ry;ff0m$il lagasse,zekiel;ie;a0enzel(ash#gt2ick(olf;lt1nte;*1l#t0ruz;on;d#al(ols1son0;! palm2;ey;*ack obama,rock;$"
+    "Place": "true¦ams,bcn,den,fco,i0jfk,lax,ord,phl,syd;cn,st",
+    "Region": "true¦:a0dnalsi drawde ecnirp,erihskroy htron,rimhsak;dirolf,inigriv,natnom,yhdam",
+    "FemaleName": "true¦:aFeBi9koorb,l5m4n3ol2sunev,telracs,y0;bur,dna0stQtrebY;rb,s;eusn5f;evar,ref;ossolb,utat;a1ezah,i0raep;ag,rva;r0tsyG;oc;nayangirm,r0tsirL;amukaynak,dua;c2d1i0leirbag,nims1us;brab,loj,xid;aj;arg,nerolf;dIeHiGjed,lEmDn5r2si1t0y9;ive,narkadn8sirt;!la;a1im,rei0;c,s;c,mas;a7e6i1od0;!al;!er,l2m,r1tsi0;rc;am;atac,u0;ap;gomi,leh,res;la;iw,ra0ue;hc;d2rotciv;l,rdna;avmayirp,i,leme,n0;il",
+    "MaleName": "true¦!1:#$:an,ar;a05b03cYdVeRfr#k,gQhMiKjHkDl#ce,m9n8pol,r5s3tom2vaughn,wa1y0;i,ousouf,uuma;de,rrQ;as,oh$u;al6o0;nny,uJ;#Ne1o0;#,cky;x,za;athy,iRomaS;a1in0;ik;ck,lachai,r0sDx;co,k;a2en1ir0;by,ollos;dall,t;na7them;a1ess0ie,ordJ;!e;ck,y;chika,nu0;k,nnguK;$0ina1yd$;ris1u0;ta;on;ene,r#t;$2d1lmo,rgi,ym0;en;dy;l,nest;a1e0iego,rew;#,j4nver;llas,ne;h0level#d,ole;$l2risti1u0;ck;#;es,ie;e0ob;nedict,shoi;b1j#i,lfredo,putsi0ustin;aq;dullo,ulfazl",
+    "FirstName": "true¦nelly",
+    "LastName": "true¦:gnaw,nNortsac,rMsajLv9yrrep,z0;e0oñum;dnanre6hcnas,lazn5m5n4pol,r2u0;g0qzF;irdHnimod;a0ep,imar,reitug;us,vE;emij,itr8;og;f,h;e6o0;damm4l3n1rt0stenzuk;ep,imid;a0ojmes,rims;sah,vi;iahhim,vap,zB;am;j0yi3;e1liss0;av;r5ske0;la;or;etsof,olyat;e3iwrad,oss0;lr1nahoj,re0;dna;ak;s0yugn;n2r0;al,ed0;ep,na;ah,e0;j,tsirhc",
+    "Person": "true¦c0jaime,ora,rush limbaugh,sung,tiger woods,virgin mary;arson palmer,ruz"
   };
 
   /* eslint-disable no-empty */
@@ -9195,7 +10658,7 @@
     fromAlphaCode
   };
 
-  const symbols = function (t) {
+  const symbols$1 = function (t) {
     const reSymbol = /^([0-9A-Z]+):([0-9A-Z]+)$/;
     for (let i = 0; i < t.nodes.length; i++) {
       if (!t.nodes[i].includes(':')) {
@@ -9236,7 +10699,7 @@
     if (header.length !== 3 || tokens.length === 0 || tokens.length !== fragments.length ||
       new Set(tokens).size !== tokens.length || trie.nodes.length === 0 ||
       tokens.some((token) => token.length !== 1 || token.charCodeAt(0) < 33 ||
-        token.charCodeAt(0) > 126 || /[A-Za-z0-9,;!:|]/.test(token) ||
+        token.charCodeAt(0) > 126 || /[A-Z0-9,;!:|]/i.test(token) ||
         (trie.versioned && token === '\\')) ||
       fragments.some((text) => !text || /[A-Z0-9,;!:|¦]/.test(text))) {
       throw new SyntaxError('Invalid efrt packed data: fragment dictionary')
@@ -9327,7 +10790,7 @@
     dictionary(trie);
     //process symbols, if they have them
     if (str.match(':')) {
-      symbols(trie);
+      symbols$1(trie);
     }
     return toArray(trie)
   };
@@ -9387,6 +10850,7 @@
     return all
   };
 
+  /*! spencermountain/suffix-thumb 6.1.0 MIT */
   // the four parts of a model, in the order they are packed
   const sections = ['fwd', 'both', 'rev', 'ex'];
 
@@ -9406,18 +10870,21 @@
   //   3. the '' rule, if any, as a fallback (a plain append)
   //   4. otherwise, the word is returned unchanged
   const convert = function (str = '', model = {}) {
+    if (typeof model === 'string') {
+      throw new Error('suffix-thumb: convert expects a model - uncompress() a packed string first')
+    }
     const { ex = {}, fwd = {}, both = {} } = model;
     if (Object.hasOwn(ex, str)) {
       return ex[str]
     }
-    for (let len = str.length; len >= 0; len -= 1) {
-      const suff = str.slice(str.length - len);
-      const stem = str.slice(0, str.length - len);
+    // longest suffix first - the stem is only cut once a rule matches
+    for (let i = 0; i <= str.length; i += 1) {
+      const suff = str.slice(i);
       if (Object.hasOwn(fwd, suff)) {
-        return stem + fwd[suff]
+        return str.slice(0, i) + fwd[suff]
       }
       if (Object.hasOwn(both, suff)) {
-        return stem + both[suff]
+        return str.slice(0, i) + both[suff]
       }
     }
     return str
@@ -9430,7 +10897,7 @@
   // swap the direction of a model
   const reverse = function (model = {}) {
     return {
-      reversed: true,
+      reversed: !model.reversed,
       // these two work both ways
       both: flipObj(model.both),
       ex: flipObj(model.ex),
@@ -9523,82 +10990,80 @@
   // generated in ./lib/models
   var model$1 = {
     "nouns": {
-      "plurals": "1ones:uija,visa,mará|0s:o{rerer,riac,áce{st,et,ubi}},n{fa,so,fo,to,i,r},r{nio,onso,sca,e{más,ell,rill,ail,t{as,ás,in,t,o},iv,ov,emi,ff,ó,g,ak,ok,z,p},ou,eu},l{ppe,oo,mai,tai,l},d{ra,le,n,ai,r},sey,oy,ay,sch,ech,ah,í{nd,squ,rr,br,f}|1as:o{ecer,utic,otec,ijad,jul,pectiv,áce,tí}|0nes:stio|0es:n,fin,rin,r,ráter,l,d,s,ori,j,h|1es:lord|2ises:ís|2ases:ás|2oses:ós|2as:tum~0s:|1as:o{i{oiran,r{igato,a{vern,rt,unit,nsignat}},soc,ones,lib},ñorit,ncit,chat,m{rdo,pti,nési,ji},c{i{itón,élt,vét,ént,h,na},ola,men,man,tos,vas,lu},gueñ,diñ,er{n{ca,ia,sardi,gi,nto},billet,cost,part,elad,rand,cal,stal,otel,vi,itr,er,oníf,im,erm,nsaj,tranj,ch{ran,fle,ru},risqu,cas,fres,bañ,eañ,cob},d{iun,i{rd,fr,saparec,ev,romet},a{esur,poder,udic,umin,i{ileg,soc,denunc,n},scuid},iu},ntáne,óne,maj,coj,mplosiv,uap,illiz,ueriz,n{xter,a{i{a,enc,uc,us,sor,ston},evill,git,ropolit,ub,glic,osc,of,ns},i{vant,gent,negr,ter}},edófil,upl,tu,s{rreligio,acio,camo,ivi,rru},cieg,eig}|1etas:triplo,erpa|1itas:a{tav,canill,canan,nn,rud},gordo|3itas:iíta|4íacas:iaco|0as:or{d{a{usc,t{limen,sen,cor,os,l},nz,traliz,r{gu,ar,ust,prepa,fo},ep,hup,aquil,cav,us,res,vas,nu,deñ,ade,rre,nch,sion},mpeti,ati,pende},ecolect,seduct,oemis},gial|2onas:risón,llorón|1onas:apera,uaja|5inolonas:ínola|2quillas:ranca|1illas:jara,iralda|2esas:és{am,irland,n{elo,eo,va,e}}|0itos:nopal,lob|1itos:ruque,o{brac,uine,ochin,zcoch,ntoj}|0citos:rqueo|2itos:ejío|0zos:cerola,cadera|1azos:aquillo,mporro,ampano|1icos:lao|1uelos:ontero|1illos:jopo,neco|0cillos:picor|2ones:ón|0nes:o{erni,blaz,bastr,jug,imat,bis}|1ones:a{hasc,fac,rasp,aleg,uat,pent,pris},luge|4ánones:anon|2enes:én|4ígenes:igen|4ágenes:agen|5írgenes:irgen|5árgenes:argen|5órdenes:orden|4ímenes:imen|6egímenes:égimen|4úmenes:umen|4ámenes:amen|5érmenes:ermen|5ólmenes:olmen|4ómenes:omen|4óvenes:oven|5íquenes:iquen|2anes:án|2ines:ín|4ítines:itin|2unes:ún|1ces:z|1ares:eá|5acteres:ácter|0es:bort,agot,imut,aís,lub,ey,voy,m{bu,ma,te,he},x,ú{d,ab,g,h,t,ap},í|0otes:camal|2onotes:ocón|1es:bcomité|4ijoles:íjol|2eses:és|2uses:ús|1ies:y|1is:rry|6amsters:ámster|4aters:áter|4asars:ásar|7slogans:eslogan|4orums:órum|0er:ied|2a:lum|5anta:ántum|5sdalgo:odalgo|6s-museo:-museo|1i:eu~2o:as{dinari,scret,ocit,tent,umátic,céutic,apotec,loter,vecer,ad{ibr,mand,hij},áce{l,ut,rt,bi,n,lic,m},espectiv,rican,buel}|4a:s{a{parret,acit,ilot,linic,llej},ivisone}|2um:uantas|1:s{a{ochic,peluc,er{onton,scal,istal,uim},érdid,e{antán,lác{su,a}},scoj,gencian,tatu},panecillo,e{n{pe,ne,oci,ei,zi},c{l,go,la,gua,n,au,i{ár,sp,d,rt,pl,él,íl,f,b},r},r{wa,íte,éne,pe,ai,ñi,pu},l{le,rtza,ai,sfi,hi,érbo,pro,do},aud,sed,pos,i{p,er,ur,c,g,ol},matí}}|4:mucas|2:s{utadora,e{n{ilio,ie,tre,ye,a{pl,óg,k,j},cri},r{o,a,e,i,u,ú},l{e,a,i,o,u,ú,í},d{da,ta,ba,li,di,u,e,ú},s{ie,gu,ga,ma,i,o,val,as},rcaj,loj,aori,h{oac,wic,tc,s},a}}|5a:as{nuch,ill{tad,mot}}|4e:itos{tall,aqu,ibr}|3o:toritos|4o:meritos,aficos|8ón:otoncillos|5cio:tzios|3:aestiones|3z:dices{en,r}|4ás:mpases|4ís:ises{n,mb}|4ós:oses{idi,ad}~0es:d,vid,s{me,re,bu,a},n{a{cl,fl,p,c},fi,o{d,i,n,cl,r},ge},rail,a,b,ch,inch,c|0s:e{cin,marin,en,c{ro,ápi,du,a},l{o,tro,a,va,e,de},er},bañera,laico,star|1as:o{tí,chin,african,abuel,mul,esdrújul,discret,mocit,content,ad{mand,am,libr},reumátic,ordinari,loter}|0as:ador{comput,cel}|1icos:grafo|1illas:mota,sentada|1es:lord|1ejas:calla|5anulocitos:ánulo|1etes:té|1itos:mero,libre,taque,talle|1etas:caparra|1ones:ce,erre,cha,guija,mará|0azas:n|3tzios:hercio|1otas:hila|1uchas:pana|0ucas:m,l,r|1ejos:no|1tos:torio|1icas:clina|1itas:taca|2oncillos:botón"
+      "plurals": "0es:n,fin,rin,r,ráter,l,d,s,ori,j,h|1es:lord|2ises:ís|2ases:ás|2oses:ós|2as:tum~0s:a,o,e,é,i,c,t,r{e{ell,rill,ail,iv,ov,t{as,ás,t,o,in},emi,ff,más,ó,g,ak,ok,z,p},ou,eu,sca,onso,nio},u,g,p,n{fa,r,so,fo,to,i},ú{r,mb,mp,n,l,m},b,d{n,le,r,ra,ai},k,w,m,oy,ay,sey,í{squ,nd,f,rr,br},l{mai,tai,l,oo,ppe},ah,sch,ech,á,ó,f|3itas:iíta|2ones:ón|4ánones:anon|2enes:én|4ígenes:igen|4ágenes:agen|5írgenes:irgen|5árgenes:argen|5órdenes:orden|4ímenes:imen|6egímenes:égimen|4úmenes:umen|4ámenes:amen|5érmenes:ermen|5ólmenes:olmen|4ómenes:omen|4óvenes:oven|5íquenes:iquen|2anes:án|2ines:ín|4ítines:itin|2unes:ún|1ces:z|1ares:eá|5acteres:ácter|0es:bort,agot,imut,aís,lub,ey,voy,m{bu,ma,te,he},x,ú,í|1es:bcomité|4ijoles:íjol|2eses:és|2uses:ús|1ies:y|1is:rry|6amsters:ámster|4aters:áter|4asars:ásar|7slogans:eslogan|4orums:órum|0er:ied|2a:lum|5anta:ántum|5sdalgo:odalgo|6s-museo:-museo|1i:eu~2um:uantas|2:es{n{ilio,ie,tre,ye,a{pl,óg,k,j},cri},r{o,a,e,i,u,ú},l{e,a,i,o,u,ú,í},d{da,ta,ba,li,di,u,e,ú},s{ie,gu,ga,ma,i,o,val,as},rcaj,loj,aori,h{oac,wic,tc,s}}|1:es{n{pe,ne,oci,ei,zi},c{l,go,la,gua,n,au,i{ár,sp,d,rt,pl,él,íl,f,b},r},r{wa,íte,éne,pe,ai,ñi,pu},l{le,rtza,ai,sfi,hi,érbo,pro,do},aud,sed,pos,i{p,er,ur,c,g,ol},matí}|3z:dices{en,r}|4ás:mpases|4ís:ises{n,mb}|4ós:oses{idi,ad}~0es:d,vid,s{me,re,bu,a},n{a{cl,fl,p,c},fi,o{d,i,n,cl,r},ge},rail,a,b,ch,inch,c|0s:e{cin,marin,en,c{ro,ápi,du,a},l{o,tro,a,va,e,de},er},star|1es:lord"
     },
     "adjectives": {
-      "f": "0a:|5a:ísimo{pt,ct,n}|5ia:rísimo|1a:úbito,e|5ológica:cólogo|2ana:án|2ina:ín~1a:o|1ísima:iejo|2ona:ón|1illa:paso|1ica:britano,mago|5ofílica:drófilo|6artarica:ártaro|5osofica:ósofo|4íaca:giaco|1ita:oreno|7ófita:ofítico|2esa:és|7ultiplaza:últiplo|3a:bito~1:a{r{ime,rce,o{d,t,s,ñ}},uen,ñol,ial,uz}|1o:a{odor,n{ari{m,s},to,cro,fo},es{il,ru,r,p,i,b},fob,omb}|1ísimo:mena,octa,brupta|3án:ana{em,lm,rdi,tal}|3ín:ina{ar,lorqu}|3ón:tona{e,u}|2ísimo:umaria|4o:nilla|7ólogo:usicológica|1e:onota~1illa:pino",
-      "mp": "0os:|5os:ísimo{pt,ct,n}|5ios:rísimo|0s:úbito|5ológicos:cólogo~0s:o,e|4havos:tavo|5ofílicos:trófilo|1icos:ofo|4íacos:giaco|1uitos:amigo|1tos:lacio|3os:bito|0es:l,or|2eses:és|2anes:án|2ones:ón|2ines:ín|1ces:z|0tes:horo~2:os{imer,rcer,uen}|2ísimo:os{men,oct,brupt}|3ísimo:umarios|8ólogo:usicológicos|4o:azos|1:bos{fo,om}|3:nones~1azos:lato|0nes:cano",
-      "fp": "0as:|5as:ísimo{pt,ct,n}|5ias:rísimo|1as:úbito,e|5ológicas:cólogo|2anas:án|2inas:ín~1as:o|1ísimas:rboso|2onas:ón|4havas:tavo|1ecillas:uerdo|5onímicas:inónimo|5ofílicas:drófilo|1icas:mago|4íacas:giaco|1ucas:lmo|1itas:gordo,vano,holo|7ófitas:ofítico|2esas:és|1ejas:tordo|7ultiplazas:últiplo|3as:bito~2:as{r{ime,rce,o{d,t,s,ñ}},uen,ñol,ial,uz}|2o:as{odor,n{ari{m,s},to,cro,fo},es{il,ru,r,p,i,b},fob,omb}|2ísimo:as{men,oct,brupt}|4án:anas{em,lm,rdi,tal}|4ín:inas{ar,lorqu}|4ón:tonas{e,u}|3ísimo:umarias|8ólogo:usicológicas|2e:onotas~"
+      "f": "0a:r,l,n,z|5a:ísimo{pt,ct,n}|5ia:rísimo|1a:úbito,e|5ológica:cólogo|2ana:án|2ina:ín~1a:o|1ísima:iejo|2ona:ón|1illa:paso|1ica:britano,mago|5ofílica:drófilo|6artarica:ártaro|5osofica:ósofo|4íaca:giaco|1ita:oreno|7ófita:ofítico|2esa:és|7ultiplaza:últiplo|3a:bito~1:a{r{ime,rce,o{d,t,s,ñ}},uen,ñol,ial,uz}|1o:a{odor,n{ari{m,s},to,cro,fo},es{il,ru,r,p,i,b},fob,omb}|1ísimo:mena,octa,brupta|3án:ana{em,lm,rdi,tal}|3ín:ina{ar,lorqu}|3ón:tona{e,u}|2ísimo:umaria|7ólogo:usicológica|1e:onota~1illa:pino"
     },
     "presentTense": {
-      "first": "1nho:r|2o:r{a{ncost,reneg,vend,scord},e{,end{nsc,ac,st,et},rret,at,rt,pel,oz},i,leti,ivi}|3ío:safiar|6uestro:ostrar|4iego:egar{n,pl}|5ienso:epensar|2io:ear{t{ha,co,s,en},elin,and,cad}|3ço:cer{,e{fal,ol,el,nd,rn}}|3zco:ecer{r,ndur,oscur,nt,l,d,n,iqu,laqu,j,p}|2go:ner,aler,alir|3jo:ger,gir|1jo:tever|3go:zer|3o:uer,guir|4ito:etir|5isto:estir|4imo:emir|4igo:ecir|4ijo:egir|4ido:edir|5igo:eguir|4iro:erir|4ibo:ebir|4ulo:olir|3uyo:üir|2igo:ír|2onho:ôr~2o:r{a{,emend,e{t,nc,uc,es,pas,l,r{c,ar,o,ast},sm,n,qu{lan,o,sa},d,j,lp}},e{met,olv{bs,ss,senv}},ui{bstit,imin,ol,s,etrib,fr}}|3zco:cir,acer,ocer|6urco:orquir|5uelco:olcar|8me quejo:quejarse|8me alejo:alejarse|1jo:rover|5irjo:vergir|5irjo/emerjo:emergir|5irjo/submerjo:bmergir|5quepo:caber|11me preocupo:preocuparse|5ispo:espir|5iento:r{enti,enta{as,l,ec,ev}}|8me siento:sentarse|5into:entir{sm,ss}|10me levanto:levantarse|5uesto:ostar{c,ap}|9me acuesto:acostarse|5iesto:festar|5ierto:r{erti,erta{sp,c}}|5uelto:soltar|4ieto:apretar|5icto:ectir|4uebo:probar|4íbo:ibir{oh,o}|9me afilio:afiliarse|3ío/palio:paliar|1o:orrir,air,prever|2io:ear|1io:crer,ler|5ierro:errar{c,nt,s}|5iebro:uebrar|6iembro:sembrar|5ubro:obrir|4iero:erir{u,h,pref,ug}|4üero:agorar|4uero:orir|9me retiro:retirarse|3iro:erer|2igo:aer|2go:enir|3go:acer{f,h}|5uelgo:olgar|5ienzo:enzar|3zo:vencer,jercer,rcir|5üenzo:onzar|5uerzo:orzar|4iezo:pezar|4uezo:cocer|4ízo:aizar|3úo:uar{d,t{si,c,en,pe},n,l}|5iendo:r{enda,ende{c,t,ef}}|5indo:endir|9me olvido:olvidarse|9me decido:decidirse|10me suicido:suicidarse|5uerdo:order,cordar|5ierdo:erder|4uedo:oder,rodar|8me quedo:quedarse|5ueldo:soldar|4údo:saudar|5uermo:ormir|4ieso:esar{nf,v}|7me caso:casarse|4úso:husar|5usso:ossir|4ueso/engroso:rosar|3ío:r{eí,ia{u,var,nfr,nv,sv,vac,roc,pl,sp}}|2yo:uir|4uelo:oler,volar|6iemblo:emblar|5ueblo:poblar|5íslo:aislar|4iño:eñir|4ueño:oñar|5ierno:ernir,obernar|4ueno:sonar|4ino:evenir|4úno:aunar,eunir|1nho:ter|2enho:vir|5uelvo:olver|5iervo:hervir|5irvo:servir|4uevo:over,enovar|6e muevo:overse|3úo/adecuo:decuar|3ço:r{e{rec{r,lvo,u,d,g,fe},faz},simpedi}|3ço/oiço:uvir|4é:aber|4e:haber|4ei:aver~3cer:ezco|2ger:jo{rote,emer,co,an}|2r:evejo|3egir:ijo{r,el}|2gir:jo{i{ir,er,x,l,d},oa,era,ea,r,fu,n}|1ar:o{orj,rranj,t{rien,vis{tre,a},apar,mi{i,vo,a},dic,reba,escu,ecu},rrib,mai,nsai,heir,mendig,d{sven,brin,uci,que,salu},aviv,eç{r,om,p}}|1er:o{omp,vert,erret,bat,eb,orb,amb,r{of,var,cor,mor},coz,d{en,pon,con,ce,fe},m{te,pre,tre,co},epel,e,tañ,ench,colh,v{fer,or,nvi,re,de},mex,rro,mo}|1ir:o{ump,scup,usp,t{aran,sis,xis,par,mi,dimi,fle,mba,cu},ib,sub,cumb,r{uf,ut,bur,cur,neg,scub,ab,ui,ump,sup,ud},duz,d{n{pa,ci,nfu,ifu,hu},i{iv,c,col,s},ña,va,ua,cu,lu,lau,lo},m{ri,exi,di,su},ull,umpl,upl,ruñ,pun,defin,viv}|5entar:tiento|5ontar:cuento|4estir:visto|3etir:ito{err,mp,ep}|3ebir:ncibo|6ostrar:muestro|6ontrar:uentro|5errar:yerro|3erir:iro{d,f,g,s}|3ír:oigo|7er:o/roigo|3ecir:digo|2zer:ondigo|3eguir:sigo|2er:ngo{po,te},soy|1uir:tingo|4egar:iego|3gar:uego|4ogar:ruego|2ir:salgo|5orcer:tuerzo|3edir:ido{p,r}|3emir:gimo|5ensar:ienso|2iar:fío,crío|3üir:guyo|3olir:engulo|5oler:huelo|4elar:ielo|3r:ponho|2cer:ço{e,en,tor,er,s}|2ar:oy|3ir:voy~2voy:ir|2oy:ser,dar,estar|3ío:iar{conf,cr}|5ienso:pensar|5uerzo:torcer|2o:r{e{barr,le,cre,ard,cos,gem,lam,reviv,tej},i{un,cubr,bat,lat,curt,esculp},a{rim,sum,salient,su}}|4iero:querer|5yerro:errar|4ido:medir|3ego:jugar|5iento:entar{s,t}|6uentro:encontrar|4huelo:oler|2go:valer|4uego:rogar|4ielo:helar|4iego:regar{,f}|5uento:contar|1o:ver,rir|3zco:abastecer|4ulo:olir{ab,p}|3jo:r{agi,rugi,ege{el,r}}|3o:erguer|2onho:pôr|4imo:premir|1jo:rever|2o/roigo:roer|5ierto:verter",
-      "second": "1s:r{a{ncost,err{at,b,f},reneg,emend,vend,scord,e{t,nc,uc,es,pas,l,r{c,ar,o,ast},sm,n,qu{lan,o,sa},d,j,lp}},e{end{nsc,ac,st,et},at,rt,olv{bs,ss,senv}},i{u{fr,bstit,imin,etrib,s},orr,a}}|5ientas:entar{as,l,ev,ec}|3ías:iar{roc,vac,u,saf,nv,sv,var,nfr,sp,pl}|6uestras:ostrar|4iegas:egar{n,pl}|5iensas:epensar|2ias:ear{t{ha,co,s,en},elin,and,cad}|3s:haber|2ês:er{cr,tev,rov,rel}|2es:ir{,t{ssen,smen,le,nves},ssegu}|5istes:estir|4iges:egir|4ides:edir|4ienes:enir|4ibes:ebir|3uyes:üir|2ões:ôr~1s:r{,ete{m,rr}}|5uelcas:olcar|8te quejas:quejarse|8te alejas:alejarse|11te preocupas:preocuparse|5uestas:ostar{c,ap}|9te acuestas:acostarse|5iestas:festar|8te sientas:sentarse|10te levantas:levantarse|5iertas:ertar{sp,c}|5ueltas:soltar|4ietas:apretar|9te afilias:afiliarse|3ías/palias:paliar|2ias:ear|5ierras:errar|5iebras:uebrar|6iembras:sembrar|4üeras:agorar|9te retiras:retirarse|5uelgas:olgar|5ienzas:enzar|5üenzas:onzar|4iezas:pezar|5uerzas:orzar|4ízas:aizar|3úas:uar{d,t{si,c,en,pe},n,l}|4uevas:enovar|5iendas:endar|9te olvidas:olvidarse|10te suicidas:suicidarse|5uerdas:cordar|8te quedas:quedarse|4uedas:rodar|5ueldas:soldar|4údas:saudar|4iesas:esar{nf,v}|7te casas:casarse|4úsas:husar|4uesas/engrosas:rosar|4uelas:volar|6iemblas:emblar|5ueblas:poblar|5íslas:aislar|4ueñas:oñar|5iernas:obernar|4uenas:sonar|4únas:aunar|4uebas:probar|3úas/adecuas:decuar|4íbes:ibir{oh,o}|5ientes:entir|5iertes:ertir|4ites:etir|4ueces:cocer|4ices:ecir|4ienes:ener|4ines:evenir|5iernes:ernir|4únes:eunir|4ieres:erir{u,h,pref,ug}|4ueres:orir|4imes:gemir|5uermes:ormir|4oges:fugir|9te decides:decidirse|5iendes:ender{c,t,ef}|5indes:endir|4uedes:oder|2es:ir{simped,gu,olu}|5ierdes:erder|5uerdes:order|2yes:ír,uir|5ospes:uspir|3íes:eír|5igues:eguir|2es/exturques:quir|5uelves:olver|5irves:servir|5ierves:hervir|4ueves:over|7te mueves:moverse|4iñes:eñir|4ueles:oler|4ules:polir|2ões:or|2és:prever|4ás:aver|3óis:oer|2éns:ter,rvir,ovir~6entar:ientas|1r:s{rienta,e{ert,abat,ebat,on,r{que,of,ar,or},g{e,emer,o,an},d{en,on,e,r},omp,rgu,el,val}}|6ontar:cuentas|7ostrar:muestras|7ontrar:uentras|6errar:yerras|5egar:iegas|4gar:uegas|5ogar:ruegas|6ensar:iensas|3iar:ías|5elar:ielas|2ir:es{ib,ub,umb,t,mit,uc,arc,n,r,im,um,g,d,cind,p,breviv,uv,uñ,l,uz,ss}|4ebir:ncibes|5estir:vistes|6orcer:uerces|5enir:vienes|4egir:iges{rr,el}|4edir:ides{p,m,r}|4üir:guyes|6oler:hueles|2ar:tás|2er:ês|2r:ns|3ir:vens~2vas:ir|3eres:ser|4iges:regir|3ías:iar{conf,cr}|5iensas:pensar|5uerces:torcer|4ieres:querer|5yerras:errar|2es:vivir,premir|3egas:jugar|5ientas:entar{s,t}|6uentras:encontrar|4hueles:oler|4uegas:rogar|4ielas:helar|4iegas:regar{,f}|5uentas:contar|2ás:estar|3s:haber|2ês:ler,rever|2ões:pôr|1s:rir,roer,salientar|1ns:ter|5iertes:verter|2ens:vir",
-      "third": "1:r{a{ncost,err{at,b,f},reneg,emend,vend,scord,e{t,nc,uc,es,pas,l,r{c,ar,o,ast},sm,n,qu{lan,o,sa},d,j,lp}},e{end{nsc,ac,st,et},at,rt,olv{bs,ss,senv},oz},i{u{fr,bstit,imin,etrib,s},orr,a}}|5ienta:entar{as,l,ev,ec}|3ía:iar{roc,vac,u,saf,nv,sv,var,nfr,sp,pl}|6uestra:ostrar|4iega:egar{n,pl}|5iensa:epensar|2ia:ear{t{ha,co,s,en},elin,and,cad}|2ê:er{cr,tev,rov,rel}|2e:ir{,t{ssen,smen,le,nves},ssegu}|5iste:estir|4ige:egir|4ide:edir|4iene:enir|4ibe:ebir|3uye:üir|2:zir|2õe:ôr~1:r{,ete{m,rr}}|5uelca:olcar|8se queja:quejarse|8se aleja:alejarse|11se preocupa:preocuparse|5uesta:ostar{c,ap}|9se acuesta:acostarse|5iesta:festar|6 sienta:ntarse|10se levanta:levantarse|5ierta:ertar{sp,c}|5uelta:soltar|4ieta:apretar|9se afilia:afiliarse|3ía/palia:paliar|2ia:ear|5ierra:errar|5iebra:uebrar|6iembra:sembrar|4üera:agorar|9se retira:retirarse|5uelga:olgar|5ienza:enzar|5üenza:onzar|4ieza:pezar|5uerza:orzar|4íza:aizar|3úa:uar{d,t{si,c,en,pe},n,l}|4ueva:enovar|5ienda:endar|9se olvida:olvidarse|9e suicida:uicidarse|5uerda:cordar|8se queda:quedarse|4ueda:rodar|5uelda:soldar|4úda:saudar|4iesa:esar{nf,v}|7se casa:casarse|4úsa:husar|4uesa/engrosa:rosar|4uela:volar|6iembla:emblar|5uebla:poblar|5ísla:aislar|4ueña:oñar|5ierna:obernar|4uena:sonar|4úna:aunar|4ueba:probar|3úa/adecua:decuar|4íbe:ibir{oh,o}|5iente:entir|5ierte:ertir|4ite:etir|4uece:cocer|4ice:ecir|4iene:ener|4ine:evenir|5ierne:ernir|4úne:eunir|4ime:gemir|5uerme:ormir|4oge:fugir|9se decide:decidirse|5iende:ender{c,t,ef}|5inde:endir|4uede:oder|2e:ir{simped,gu,olu}|5ierde:erder|5uerde:order|2ye:ír,uir|4iere:erir{u,h,pref,ug}|4uere:orir|5ospe:uspir|3íe:eír|5igue:eguir|2e/exturque:quir|5uelve:olver|5irve:servir|5ierve:hervir|4ueve:over|7se mueve:moverse|4iñe:eñir|4uele:oler|4ule:polir|2õe:or|2é:prever|4á:aver|2:zer,erer|3ói:oer|2ém:ter,rvir,ovir|3/hay:haber~5entar:ienta|0r:rienta,e{ert,abat,ebat,on,g{e,emer,o,an},d{en,on,e,r},ofr,arr,orr,omp,rgu,el,val}|5ontar:cuenta|6ostrar:muestra|6ontrar:uentra|5errar:yerra|4egar:iega|3gar:uega|4ogar:ruega|5ensar:iensa|2iar:ía|4elar:iela|1ir:e{ib,ub,umb,t,mit,uc,arc,n,im,um,g,d,cind,r,p,breviv,uv,uñ,l,ss}|3ebir:ncibe|4estir:viste|5orcer:uerce|4enir:viene|3egir:ige{rr,el}|3edir:ide{p,m,r}|3üir:guye|5oler:huele|2ser:es|1ar:tá|0ir:uz|1er:ê|1r:m|2ir:vem~2va:ir|3es:ser|4ige:regir|3ía:iar{conf,cr}|5iensa:pensar|5uerce:torcer|4iere:querer|5yerra:errar|2e:vivir,premir|3ega:jugar|5ienta:entar{s,t}|6uentra:encontrar|4huele:oler|4uega:rogar|4iela:helar|4iega:regar{,f}|5uenta:contar|2á:estar|2ê:ler,rever|2õe:pôr|1:rir,roer,salientar|1m:ter|5ierte:verter|2em:vir",
-      "firstPlural": "4emos:haber|2omos:ôr~1mos:r|8nos quejamos:quejarse|8nos alejamos:alejarse|11nos preocupamos:preocuparse|9nos acostamos:acostarse|8nos sentamos:sentarse|10nos levantamos:levantarse|9nos afiliamos:afiliarse|9nos retiramos:retirarse|9nos olvidamos:olvidarse|10nos suicidamos:suicidarse|8nos quedamos:quedarse|7nos casamos:casarse|7nos movemos:moverse|1mos/hemos:aver|9nos decidimos:decidirse|1mos/podrimos:drir|2ímos:ir{a,u{imin,s,etrib,bstit,fr}}~4er:somos~2vamos:ir|2omos:ser,pôr|4emos:haber",
-      "secondPlural": "1s:r{,mi{opri,di,ssu,re}}|1is:r{a{c{i{f{i{ss,ecod,ed,id,dan,on,br,ac,pl,ual,t{or,quan,san,e}},a},bd,ejud,ompl,ripl,cl,rat,nt,rn},adu,hu,e,o{al,sl,t,tr,eb,fof,uf,s},smar,emar,for,fus,is,as,-ata,n},j{e,ele,ra,ga,ru,su,i,n},p{eci,ssi,escul,al,im,hu,socu,ou,ur,s},t{rap,ip,s{a{f,rr,v,p},ate,mpre,nco,go,ssu,cu,i,b},n{rgu,e{s{apre,o,s,i},m{ma,i,r,uple},ost,sc,g,u,b,li},ia,pa,ja,sco,ro,po},r{e{ap,fl,ons,es,b},o{dep,omp,up,f,x},u},o{ad,arr,h,c,ab,g},i{lev,hes,uis,ss,c{ncapa,xer,x,ssus},e,fr,rr,d,ig,ap,bil{ea,ssi},om},l{pu,ssa,xa,co,vo},e,rre,a{ltr,dr,m,b,nt,d,p,g,e},u},i{,c{en,efinan,sso,ma,ndi,li,bu},d{pu,a,se,si},ev,uv,xp,ip,ig},r{a{dep,ap,sc,s},o{im,omem,mpl,ig,rv,nc,h,i,ap,t},t{as,ns,ques,eencon,me,le,nfil,a},r{ate,be,fe,jo,a,u,i},imig,sinteg,b{m{eslu,so,me,le},do,no},i{nsp{o,a},at,e,a,ev},up,op,uad,e{sesp,mp,sacel,rig,sconsid,c,on,ven,in},u{nd,t{a,n,s,u},ap,eg,o,f,m},ecif,son,ac,v},g{i{mast,sl,rl,r},e{ren,r{ng,r,p,sf},c,h,s},u,bju,a{op,str,c,m,v},al,jul,o{dr,v,f,j},xer,n,gas},z{i{n{harmo,ro,ma,e,ter},r{ute,ve,o{it,g,sval,p},t,ia,cula},l{rti,sabi,obi,a{ntr,atu,gin,sin,nacion,ici,foc,v},po},t,otim,rm,rav,c},pre,le,va},u{t{bi,on,a,fe,u},zig,ag,rec,q,m,j,s},d{n{oma,bra,eme,ve,fu,do,so},ca,vi,eluci,ei,r{sco,sbo,eta,e},u{j,sa,sn,t},be,pe,ncomo,po,mol},s{le,ecu,ou,ran,rra,atra,li,ri,ui,scur,s},l{u{ec,ag,ssim,em,pit,at,ot,ab,d},i{sf,ep,ssim,st,ut,z,ac},o,a,sc,e{op,scong,t,r,s,z},uf},e{t{ha,co,s,en},ec,ac,s,r{er,a,est,f},om,em,elin,b,ranqu,faqu,gu,and,cad,z,g,x,h,mp},n{r{ibe,nte,ve,nto,bo},tu,o{i{c{ven,a,di,si,e,p,revolu},s{i,n,s,l},quest,p},r,f},e{nc,oord,i,z,dr,n},i{ncrim,germ,em,ioc,ac,tre,nf,ef,ss,ns,z,ob,d,pl,r},a{ng,b,pl,f},s},f,h{c{in,fe,o,ur},n,l},v{ur,o,ino,ne,tra,sca,ati,rqui,u},m{,fla,tra,defor,lar,acal,nti},b{lo,ba,sa,ga,m,u},x,o,ç},e{mbeb,ceb,mb,c{e{r{lvo,fe,r,u,d,g},t,fal,ol,el,nd,rn,u,o,m,f,h},or,xer,ten,s},leg,reg,ng,d{en{eapr,nsc,ac,st,ev,esp,e},e{ac,rc,ec,f}},erromp,r,t{eme,bme,rre,a,r},v{ol{bs,ss,senv},cre,de,r,i},rem,gem,z,h,o,u,x}}|2áis:ar{implific,fisc,rranc,j{e{d,ns,man,qu,l,par,ot,p},fi},t{trevis,uis,n{ime{l,er},afro},afei,edi,e{r,resp,pl,bj,uj,aqu},u{isfr,imp,sp,jec,cl,f}},i{c{,en{ci,fer,t,s}},d,u,saf,v,var,nfr,p,pal,pl,mb,g,om,n},r{nmasca,rast,gar,usur,asegu},jug,olong,eng,tiz{u,fa,te,n},vid{on,l},l{vo,io,tro,a{ñ,nt,g,sc,u,j},nte},ese,pase,oordin,nf,taf,nov,m{la,ra,r,l,ue,to,s,ti,xi,fu},tumb,nco}|2éis:er{ec{ndur,oscur,nt,iqu,laqu},rr{ba,reco,soco},met}|1des:r{e{cr,tev,rov,rel},orri}|1ndes:r{te,tervi,ovi,o}|2ís:ir{umerg,er{h,u,pref,ug}}|2ondes:ôr~2áis:ar|8os quejáis:quejarse|8os alejáis:alejarse|11os preocupáis:preocuparse|9os acostáis:acostarse|8os sentáis:sentarse|10os levantáis:levantarse|9os afiliáis:afiliarse|9os retiráis:retirarse|8s olvidáis:lvidarse|10os suicidáis:suicidarse|8os quedáis:quedarse|7os casáis:casarse|2éis:er|7os movéis:moverse|1is/heis:aver|1s:ir{ol,r{e,i,ob,eab,p,g,t},g{a,tin,un,i{ol,nfl,rr,d},er,fu},d{re,simpe,li,ilu,ssua,o},t{ssis,nves,ur,demi,smen,ssen,an,ncu,c,le},z,sp,lp,olu,ssegu,b{xi,ni,oi,m},uv,even,pun,s}|3is:quir|2ís:ir|9os decidís:decidirse|2ís/podrís:drir~2r:is|3er:ois|1r:mis,eís,oís|3r:des|4r:ndes~2vais:ir|2ois:ser|2áis:ar{confi,cri,concili,sec,toc,m{a,ani,re,su},mat,instal,col,fund,relacion}|2éis:er{torc,abastec,quer,corr,ro,vert}|1is:r{a{d,lid,n{ace,flexio,mi,tor},ch{a,ra,lan},r{a,o{c,min,m,nam},ge,luc,mig,minist,pi},c{ar,cer,esti,fi},clam,gel,pul,larg,lev,uiv,post,test,rap,vis},ve,rende}|1des:ler,rever,rir|2ondes:pôr|1s:sumir|1ndes:vir",
-      "thirdPlural": "1m:r{a{c{,i{f{,i{ss,d,ecod,dan,on,br,ac,l,ort,ant,et}},bd,ejud,ompl,ripl,cl,rat,nt,rn},-ata},j{e,ele,ra,ga,ru,su,i,n},p{eci,ssi,escul,al,im,hu,socu,ou,ur,s},t{rap,ip,s{a{f,rr,v,p},ate,mpre,nco,go,ssu,cu,i,b},n{rgu,e{,apres,m{ma,i,r,uple},ost},ia,pa,ja,o},r{e,o{dep,omp,up,f,x},u},o{ad,arr,h,c,ab,g},i{lev,hes,uis,ss,c{ncapa,xer,x,ssus},e,r,d,ig,ap,bil{ea,ssi},om},l{pu,ssa,xa,o},e,rre,a,ltra,dra,u},i{,c{en,efinan,sso,ma,ndi,li,bu},d{pu,a,se,si},ig},r{a{dep,ap,sc,s},o{im,omem,mpl,ig,rv,c,h,i,ap,t},t,r{,ate,be,fe,jo},imig,sinteg,b{eslum,som,em,do,no},i{nsp,at,e,a,ev},p,uad,e{sesp,mp,sacel,rig,sconsid,c,n},u{nd,t{a,n,s,u},ap,eg,o,f,m},ecif,son,c,v},g{i{mast,sl,rl,r},e,rene,u,a{op,str,c,m,v},al,jul,o{dr,v,f,j},xer,n,gas},z{i{n{harmo,ro,ma,e,ter},r,l{rti,sabi,obi,a{ntr,atu,in,nacion,ici,foc,v},po},t,otim,rm,rav,c},pre,le,va},u,zigu,d{n{oma,bra,eme,ve,fu,o},ca,vi,eluci,ei,r{sco,sbo,eta,e},ju,snu,tu,be,pe,o,ol},s{le,ecu,ou,ran,ra,li,ri,ui,scur,s},l{u{ec,ag,ssim,em,t,ab,d},i{sf,ep,ssim,t,z,ac},o,a,sc,e{op,g,t,r,s,z},uf},n{r,tu,o{i{c{ven,a,i,e,p,revolu},s{i,n,s,l},quest,p},r,f},e{nc,oord,i,z,dr,n},i{ncrim,germ,em,ioc,ac,tre,f,s,z,ob,d,pl,r},a{ng,b,pl,f},s},f,h{,c{in,fe,o,ur}},v{ur,o,ne,tra,sca,ati,ui,u},m{,fla,tra,defor,lar,acal,nti},b{lo,ba,sa,ga,m,u},x,o,ç},e{mb,d{en{eapr,nsc,ac,st,ev,esp,e},e{ac,rc,ec,f}},r,olv{bs,ss,senv}}}|1n:r{a{c{i{,if{,od,impl,cal,cuant}},edu,o{ol,v,h,rr,mb,nf,sof},r{ace,nma,ba,ho},bus,es,fis,a,rran,l},j{e{d,ns,man,qu,l,par,ot,p},fi},t{trevis,uis,n{e{es,m,lim,erim,v,t,r},mo,afro},aler,inser,afei,gri,edi,e{r,resp,pl,bj,uj,aqu},a{r,c,st,l,s},u{isfr,imp,sp,jec,cl,f}},i{c{,en{ci,fer,t,s}},d,iv,bv,mp,op,mb,g,om,n},r{nmasca,eco,t{us,is,ras,en,i,ne},or,gar,usur,inspi,mp,gene,lne,asegu,oluc},njug,olong,eng,iz{r{i,cte,r,ro,uto,mo,gula},final,t{u,fa,te,n}},igu,acu,d{hon,onvi,lvi,acomo},etras,l{titu,stu,nti,io,tro,a{ñ,nt,g,sc,u,j},nte},e{t,nc,uc,es,pas,l,r{c,ar,o,ast},sm,n,qu{lan,o,sa},d,j,lp},n{r{lte,do,eto,a},aicio,afi,esi,oordi},nf,taf,nnov,squiv,m{la,ra,r,l,ue,to,s,ti,xi,fu},tumb,nco},e{ec{ndur,oscur,nt,iqu,laqu},etend,corr{re,so},omet,trev}}|5ientan:entar{as,l,ev,ec}|3ían:iar{roc,vac,u,saf,nv,sv,var,nfr,sp,pl}|4iegan:egar{n,pl}|5iensan:epensar|2iam:ear{t{ha,co,s,en},elin,and,cad}|2êem:er{cr,tev,rov}|1em:reler,orrir|2em:ir{ent{ss,sm},m{opri,di,ssu,re},z}|5isten:estir|4imen:emir|4iden:edir|2en:ir{gu,r{f,r,ub,a,d}}|4ienen:enir|4iben:ebir|3uyen:üir|2õem:ôr~1n:r{,a{rient,cuestr,eg{l,tr,agr,v,p},ch},e{jerc,tem,teg,barr}}|5uelcan:olcar|8se quejan:quejarse|8se alejan:alejarse|11se preocupan:preocuparse|5uestan:ostar|9se acuestan:acostarse|5iestan:festar|6 sientan:ntarse|10se levantan:levantarse|5iertan:ertar{sp,c}|5ueltan:soltar|4ietan:apretar|9se afilian:afiliarse|3ían/palian:paliar|6uestran:ostrar|5ierran:errar|5iebran:uebrar|6iembran:sembrar|4üeran:gorar|9se retiran:retirarse|5uelgan:olgar|5ienzan:enzar|5üenzan:onzar|4iezan:pezar|5uerzan:orzar|4ízan:aizar|3úan:uar{d,t{si,c,en,pe},n,l}|4uevan:enovar|5iendan:endar|9se olvidan:olvidarse|9e suicidan:uicidarse|5uerdan:cordar|8se quedan:quedarse|4uedan:rodar|5ueldan:soldar|4iesan:esar{nf,v}|7se casan:casarse|4úsan:husar|4uesan/engrosan:rosar|4uelan:volar|6iemblan:emblar|5ueblan:poblar|5íslan:aislar|4ueñan:oñar|5iernan:obernar|4uenan:sonar|4únan:aunar|3n:haber|4ueban:probar|3úan/adecuan:decuar|2en:ir{,aflig,umerg,iv}|4íben:ohibir|5ienten:entir|5ierten:ertir|4iten:etir|4uecen:cocer|4icen:ecir|4ienen:ener|5iernen:ernir|4únen:eunir|5uermen:ormir|4igen:egir|9se deciden:decidirse|5ienden:ender{c,t,ef}|5inden:endir|4ueden:oder|5ierden:erder|5uerden:order|2yen:ír,uir|4ieren:erir{u,h,pref,ug}|4ueren:orir|3íen:eír|5iguen:eguir|5uelven:olver|5irven:servir|5ierven:hervir|4ueven:over|7se mueven:moverse|4iñen:eñir|4uelen:oler|2én:prever|1m:er{z,t{a,r,rre,me},c{e{r{r,lvo,u,d,g,fe},o,m,ol,el,fal,t,u,f,h,rn,nd},r,s,ten},ng,eg,v,h,em,ceb,mbeb,o,erromp,u,x}|2em:ir{t{ssis,nves,ur,demi,le,n,ncu,c},ol,g{tin,un,a,li,rri,di,er},uv,d{simpe,li,ilu,ssua,o},r,a,xib,nib,mb,sp,lp,u{imin,sseg,ol,s,etrib,bstit,fr},pun,s}|4ulem:polir|4ogem:fugir|4idem:redir|2õem:or|4íbem:oibir|5ospem:uspir|2em/exturquem:quir|4inem:evenir|4údam:saudar|2iam:ear|2êm:ter,vir|4ão:aver~6entar:ientan|6ontar:uentan|7ontrar:uentran|6errar:yerran|4gar:egan|5egar:iegan|5ogar:ruegan|6ensar:iensan|3iar:ían|5elar:ielan|1r:en{eb,ab,rb,et,c,on,om,am,erg,og,d{en,on,e,r},orr,omp,v,añ,a,el,val,e,s,o,j},m{,e{d,uer,rr,fr,amb}}|4ebir:nciben|2ir:en{mit,uc,rc,ig{ir,er,x},cind},uzem,mem|5estir:visten|6orcer:uercen|5enir:vienen|4emir:gimen|4edir:iden{p,m}|4üir:guyen|6oler:huelen|2er:on|2ar:án|2r:em|3er:êem~2van:ir|2on:ser|3ían:iar{conf,cr}|5iensan:pensar|5uercen:torcer|4ieren:querer|1n:r{a{sec,toc,marc,m{a,ani,re,su},at,mat,instal,col,congel,concili,filtr,fund,relacion,valoriz},e{met,corr,v,abastec,ro}}|5yerran:errar|3egan:jugar|5ientan:entar{s,t}|6uentran:encontrar|4huelen:oler|4uegan:rogar|4ielan:helar|4iegan:regar{,f}|2en:abrir|5uentan:contar|2án:estar|1m:r{a{acen,flexion,min,ch{a,ra,lan},r{a,ge,mig,minist,mino,mo,namo,pi},clam,estic,larg,lev,lid,post,test,pul,rap,vis},rende}|1em:ler,rir|2õem:pôr|2em:mir{pre,su}|2êem:rever|5ierten:verter"
+      "first": "2o:r{berra,gua,cua,e,etende,i}|5uerzo:orcer|2go:ner,alir|3jo:ger,gir|4iero:erer|5ierto:erter|4ito:etir|4imo:emir|3zco:cir|4igo:ecir|3zo:rcir|4ido:edir|3o:guir|5igo:eguir|3ero:irir|4ibo:ebir|3uyo:üir|2igo:ír|3ío:eír~2o:r{a,venda,redi,treve}|3zco:cer|5uelco:olcar|4ijo:egir|5quepo:caber|5iento:r{enti,enta{as,l,c,ev}}|5uento:contar|5uesto:ostar|5iesto:festar|5isto:estir|5ierto:r{erti,erta{p,c}}|5uelto:soltar|4ieto:apretar|4uebo:probar|4íbo:ohibir|6uestro:ostrar|6uentro:ontrar|5ierro:errar|5iebro:uebrar|6iembro:embrar|4iero:erir|4üero:gorar|4uero:orir|2igo:aer|2go:enir,aler|4iego:egar{n,fr,pl,c}|3go:acer{f,h}|5uelgo:olgar|3zo:cer{n,r}|5ienzo:enzar|5üenzo:onzar|5uerzo:orzar|4iezo:pezar|4uezo:cocer|4ízo:aizar|3úo:uar|5iendo:r{enda,ende{c,t,ef}}|5indo:endir|5uerdo:order,cordar|5ierdo:erder|4uedo:oder,rodar|5ueldo:oldar|5uermo:ormir|4ieso:esar{nf,v}|5ienso:epensar|4úso:husar|3ío:iar{u,f,r,nv,sv,vac,roc,pl,sp,xp,s}|2yo:uir|4uelo:r{ole,ola{v,s}}|6iemblo:emblar|5ueblo:poblar|5íslo:aislar|1o:ver|4iño:eñir|4ueño:oñar|5ierno:ernir,obernar|4ueno:sonar|4úno:aunar,eunir|5uelvo:olver|5iervo:hervir|5irvo:ervir|4uevo:over,enovar|4ievo:nevar|4é:aber|4e:haber~3cir:uzco|2ger:jo{rote,emer,co}|2gir:jo{i{ir,er,x,fl},r,ru,n}|1ar:o{fij,orj,t{rien,trevis,uis,apar,i{im,vom,am,ip},ecu},rrib,cuestr,surr,mendig,anz,d{n{a,bri,ho,nu},que,ere,salu},aviv}|1er:o{omp,met,eb,orb,barr,corr,nd,ed,tem,com,epel,ose,ove,tañ,ro}|1ir:o{ump,scup,t{sis,xis,par,mi,dimi,ba,cu},ib,ub,r{uf,ur,ub,ab,ud},d{pan,cin,un,i{iv,ec,nc,s},ña,va,ua,cu,lu,lau},rim,exim,sum,ull,umpl,upl,ruñ,efin,viv}|3etir:ito{rr,p}|3ebir:ncibo|3rir:uiero|4erir:equiero|3ír:oigo|3ecir:digo|3eguir:sigo|2er:ngo{po,te}|1uir:ingo|2ir:salgo|5orcer:tuerzo|2cir:arzo|3edir:pido|3emir:gimo|2eír:nrío|3üir:guyo~2voy:ir|2oy:ser,dar,estar|5ienso:pensar|2o:r{uni,lati,e{le,cre,vend,ard,cos,lam,tej},funda,suma,posta}|4iero:querer|5yerro:errar|4ido:medir|3ego:jugar|5iento:entar{s,t}|4huelo:oler|4uego:rogar|4ielo:helar|3ío:r{reí{,f},alia}|4iego:regar|4uelo:soler|5ierto:verter",
+      "second": "1s:r{a{berr,gu,cu,vend},etende}|4ieres:erer|5iertes:erter|2es:ir|5istes:estir|4iges:egir|4ides:edir|3eres:irir|4ienes:enir|4ibes:ebir|3uyes:üir~1s:r|5uelcas:olcar|5uestas:ostar|5iestas:festar|5ientas:entar{as,l,c,ev}|5uentas:contar|5iertas:ertar{p,c}|5ueltas:soltar|4ietas:apretar|6uestras:ostrar|6uentras:ontrar|5ierras:errar|5iebras:uebrar|6iembras:embrar|4üeras:gorar|4iegas:egar{n,fr,pl,c}|5uelgas:olgar|5ienzas:enzar|5üenzas:onzar|4iezas:pezar|5uerzas:orzar|4ízas:aizar|3úas:uar|4uevas:enovar|4ievas:nevar|5iendas:endar|5uerdas:cordar|4uedas:rodar|5ueldas:oldar|4iesas:esar{nf,v}|5iensas:epensar|4úsas:husar|3ías:iar{u,f,nv,sv,r,vac,roc,pl,sp,xp,s}|4uelas:olar{v,s}|6iemblas:emblar|5ueblas:poblar|5íslas:aislar|4ueñas:oñar|5iernas:obernar|4uenas:sonar|4únas:aunar|3s:haber|4uebas:probar|4íbes:ohibir|5ientes:entir|5iertes:ertir|4ites:etir|4ueces:cocer|5uerces:orcer|4ices:ecir|4ienes:ener|5iernes:ernir|4únes:eunir|4ieres:erir|4ueres:orir|4imes:emir|5uermes:ormir|5iendes:ender{c,t,ef}|5indes:endir|4uedes:oder|2es:redir,guir|5ierdes:erder|5uerdes:order|2yes:ír,uir|3íes:eír|5igues:eguir|5uelves:olver|5irves:ervir|5ierves:hervir|4ueves:over|4iñes:eñir|4ueles:oler|2és:prever~1r:s{cuestra,cha,e{et,on,arr,orr,eg,emerg,og,d{en,on,e,r},omp,el,val}}|2ir:es{ib,ub,t,mit,uc,arc,n,r,rim,xim,um,g,d,cind,p,iv,uñ,l}|4ebir:ncibes|5estir:vistes|5enir:vienes|4rir:uieres|5erir:equieres|4egir:iges{rr,el}|4edir:ides{p,m}|4üir:guyes~2vas:ir|3eres:ser|4iges:regir|5iensas:pensar|4ieres:querer|5yerras:errar|3egas:jugar|5ientas:entar{s,t}|4hueles:oler|4uegas:rogar|4ielas:helar|4iegas:regar|2ás:estar|5iertes:verter|1s:postar|3ías:aliar",
+      "third": "1:r{,a{berr,gu,cu,vend},etende}|4iere:erer|5ierte:erter|5iste:estir|4ime:emir|4ige:egir|4ide:edir|2e:guir|3ere:irir|4iene:enir|4ibe:ebir|3uye:üir~5uelca:olcar|5uesta:ostar|5iesta:festar|5ienta:entar{as,l,c,ev}|5uenta:contar|5ierta:ertar{p,c}|5uelta:soltar|4ieta:apretar|6uestra:ostrar|6uentra:ontrar|5ierra:errar|5iebra:uebrar|6iembra:embrar|4üera:gorar|4iega:egar{n,fr,pl,c}|5uelga:olgar|5ienza:enzar|5üenza:onzar|4ieza:pezar|5uerza:orzar|4íza:aizar|3úa:uar|4ueva:enovar|4ieva:nevar|5ienda:endar|5uerda:cordar|4ueda:rodar|5uelda:oldar|4iesa:esar{nf,v}|5iensa:epensar|4úsa:husar|3ía:iar{u,f,nv,sv,r,vac,roc,pl,sp,xp,s}|4uela:olar{v,s}|6iembla:emblar|5uebla:poblar|5ísla:aislar|4ueña:oñar|5ierna:obernar|4uena:sonar|4úna:aunar|3:haber|4ueba:probar|2e:ir,redir|4íbe:ohibir|5iente:entir|5ierte:ertir|4ite:etir|4uece:cocer|5uerce:orcer|4ice:ecir|4iene:ener|5ierne:ernir|4úne:eunir|5uerme:ormir|5iende:ender{c,t,ef}|5inde:endir|4uede:oder|5ierde:erder|5uerde:order|2ye:ír,uir|4iere:erir|4uere:orir|3íe:eír|5igue:eguir|5uelve:olver|5irve:ervir|5ierve:hervir|4ueve:over|4iñe:eñir|4uele:oler|2é:prever~0r:a,cuestra,cha,e{eb,ab,rb,et,c,on,em,om,am,eg,emerg,og,d{en,on,e,r},arr,orr,omp,ev,añ,a,el,val,e,s,o,j}|3ebir:ncibe|1ir:e{mit,uc,arc,cind}|4estir:viste|4enir:viene|3emir:gime|3egir:ige{rr,el}|3edir:ide{p,m}|3üir:guye|3rir:uiere|4erir:equiere~2va:ir|3es:ser|4ige:regir|5iensa:pensar|4iere:querer|5yerra:errar|3ega:jugar|5ienta:entar{s,t}|4huele:oler|4uega:rogar|4iela:helar|4iega:regar|2á:estar|1:ver,postar|5ierte:verter|3ía:aliar",
+      "firstPlural": "~1mos:r|4emos:haber~~2vamos:ir|2omos:ser",
+      "secondPlural": "1s:r~2áis:ar|2éis:er|2ís:ir~1r:eís,oís~2vais:ir|2ois:ser|1is:dar,ver",
+      "thirdPlural": "1n:r{a{berr,gu,cu,vend},etende}|4ieren:erer|5ierten:erter|2en:ir|5isten:estir|4igen:egir|4iden:edir|3eren:irir|4ienen:enir|4iben:ebir|3uyen:üir~1n:r|5uelcan:olcar|5uestan:ostar|5iestan:festar|5ientan:entar{as,l,c,ev}|5uentan:contar|5iertan:ertar{p,c}|5ueltan:soltar|4ietan:apretar|6uestran:ostrar|6uentran:ontrar|5ierran:errar|5iebran:uebrar|6iembran:embrar|4üeran:gorar|4iegan:egar{n,fr,pl,c}|5uelgan:olgar|5ienzan:enzar|5üenzan:onzar|4iezan:pezar|5uerzan:orzar|4ízan:aizar|3úan:uar|4uevan:enovar|4ievan:nevar|5iendan:endar|5uerdan:cordar|4uedan:rodar|5ueldan:oldar|4iesan:esar{nf,v}|5iensan:epensar|4úsan:husar|3ían:iar{u,f,nv,sv,r,vac,roc,pl,sp,xp,s}|4uelan:olar{v,s}|6iemblan:emblar|5ueblan:poblar|5íslan:aislar|4ueñan:oñar|5iernan:obernar|4uenan:sonar|4únan:aunar|3n:haber|4ueban:probar|4íben:ohibir|5ienten:entir|5ierten:ertir|4iten:etir|4uecen:cocer|5uercen:orcer|4icen:ecir|4ienen:ener|5iernen:ernir|4únen:eunir|4imen:emir|5uermen:ormir|5ienden:ender{c,t,ef}|5inden:endir|4ueden:oder|2en:redir,guir|5ierden:erder|5uerden:order|2yen:ír,uir|4ieren:erir|4ueren:orir|3íen:eír|5iguen:eguir|5uelven:olver|5irven:ervir|5ierven:hervir|4ueven:over|4iñen:eñir|4uelen:oler|2én:prever~1r:n{cuestra,cha,e{et,on,eg,emerg,og,d{en,on,e,r},arr,orr,omp,el,val}}|2ir:en{ib,ub,t,mit,uc,arc,n,rim,xim,um,g,d,cind,r,p,iv,uñ,l}|4ebir:nciben|5estir:visten|5enir:vienen|4egir:igen{rr,el}|4edir:iden{p,m}|4üir:guyen|4rir:uieren|5erir:equieren~2van:ir|2on:ser|4igen:regir|5iensan:pensar|4ieren:querer|5yerran:errar|3egan:jugar|5ientan:entar{s,t}|4huelen:oler|4uegan:rogar|4ielan:helar|4iegan:regar|2án:estar|5ierten:verter|1n:postar|3ían:aliar"
     },
     "pastTense": {
-      "first": "1:r|2í:er|3fui:ser|4í:rse{e,i{t,m,d,r,l}}|6use:onerse|6uve:enerse|4é:arse|4ué:garse|5qué:carse|4fui:irse~2é:ar|3qué:car|2ué:gar|3cé:zar|3üé:guar|2í:ir,oser|4use:oner|4ise:erer|4uve:ener|3je:cir|2je:raer|4ije:ecir|4ice:acer{f,h}|4ine:enir|4ude:oder|4upe:aber|2e:guiar~3carse:equé|1arse:é{uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|1er:í{eb,met,c,lv,prev,em,om,teg,og,ced,nd,rd,rr,p,cre,le,añ,ol,val,a},vi|1irse:pentí,llí|1erse:oví,eví|1ir:urrí|0r:eí,oí|3ar:uve{d,st}|1ar:i|3ir:fui~2fui:ir|2uve:andar,estar|4í:sentirse|2i:dar,ver",
-      "second": "2iste:er|3fuiste:ser|4udiste:oder|3ste:rse{,i{t,m,d,r,l}}|4iste:erse|6usiste:onerse|6uviste:enerse|4fuiste:irse~1ste:r|4iciste:acer{f,h}|4usiste:oner|4isiste:erer|2iste:oser|4uviste:ener|3jiste:cir|2jiste:aer|4ijiste:ecir|4upiste:aber|4iniste:enir|2íste:eer,caer~3rse:ste{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},penti,lli}|4er:ste{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|4erse:viste{o,tre}|6ar:uviste{d,st}|3r:ste{rvi,ivi,urri,reí}|6ir:fuiste|6oder:pudiste~2fuiste:ir|2uviste:andar,estar|3ste:sentirse|2iste:dar",
-      "third": "1ó:r|3fue:ser|2ió:oser|2ó:ñer,ñir|2yó:ír|3ió:eír|4ió:erse|6uso:onerse|6uvo:enerse|4ó:rse{a,li}|4o:riarse|4fue:irse|7irtió:ertirse|7intió:entirse|7istió:estirse|7urmió:ormirse|3ó:irse{d,r}~2ó:ar|2ió:er|5intió:entir|5irtió:ertir|4itió:etir|5istió:estir|5irvió:ervir|4idió:edir|5urmió:ormir|4igió:egir|1ó:guir|5iguió:eguir|4irió:erir|4urió:orir|2yó:uir,eer,caer|4iñó:eñir|4uso:oner|4iso:erer|4uvo:ener|3jo:cir|2jo:aer|4ijo:ecir|4izo:acer{f,h}|2o:iar{cr,gu}|4ino:enir|4udo:oder|4upo:aber~1arse:ó{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|1r:ió{ib,ub,t{r,mi,sis,a},iv,cid,ud,ad,im,um,g{iri,xi,fli,r,n},ufr,urr,br,n,sal,pl}|1ar:ió{c{un,va,pre,vor,o,i,u},nv,liv,od,tud,u,f,ar,p}|2er:ió{noc,rr,omp},vio|5entirse:pintió|2erse:vió{o,tre}|2eír:rió,rio|1irse:ulló|1er:tañó|1ir:uñó|3ar:uvo{d,st}|2ar:io|3ir:fue~2fue:ir|2uvo:andar,estar|2yó:oír|7intió:sentirse|2io:dar,ver|3io:reír",
-      "firstPlural": "2imos:er|3fuimos:ser|4udimos:oder|3mos:rse{,i{t,m,d,r,l}}|4imos:erse|6usimos:onerse|6uvimos:enerse|4fuimos:irse~1mos:r|4icimos:acer{f,h}|4usimos:oner|4isimos:erer|2imos:oser|4uvimos:ener|3jimos:cir|2jimos:aer|4ijimos:ecir|4upimos:aber|4inimos:enir|2ímos:eer,caer~3rse:mos{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},penti,lli}|4er:mos{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|4erse:vimos{o,tre}|6ar:uvimos{d,st}|3r:mos{rvi,ivi,urri,reí}|6ir:fuimos|6oder:pudimos~2fuimos:ir|2uvimos:andar,estar|3mos:sentirse|2imos:dar",
-      "secondPlural": "2isteis:er|3fuisteis:ser|4udisteis:oder|3steis:rse{,i{t,m,d,r,l}}|4isteis:erse|6usisteis:onerse|6uvisteis:enerse|4fuisteis:irse~1steis:r|4icisteis:acer{f,h}|4usisteis:oner|4isisteis:erer|2isteis:oser|4uvisteis:ener|3jisteis:cir|2jisteis:aer|4ijisteis:ecir|4upisteis:aber|4inisteis:enir|2ísteis:eer,caer~5rse:steis{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},penti,lli}|6er:steis{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|6erse:visteis{o,tre}|8ar:uvisteis{d,st}|5r:steis{rvi,ivi,urri,reí}|8ir:fuisteis|8oder:pudisteis~2fuisteis:ir|2uvisteis:andar,estar|3steis:sentirse|2isteis:dar",
-      "thirdPlural": "3fueron:ser|2ieron:oser|0on:ñer|1eron:ir|3ieron:eír|2on:se|4ieron:erse|6usieron:onerse|6uvieron:enerse|4fueron:irse|7irtieron:ertirse|7intieron:entirse|7istieron:estirse|7urmieron:ormirse|3eron:irse{d,r}~0on:|2ieron:er|5intieron:entir|5irtieron:ertir|4itieron:etir|5istieron:estir|4icieron:acer{f,h}|4usieron:oner|4isieron:erer|4uvieron:ener|5irvieron:ervir|5urmieron:ormir|4igieron:egir|4idieron:edir|4udieron:oder|4irieron:erir|4urieron:orir|4upieron:aber|4inieron:enir|1eron:guir|5iguieron:eguir|3jeron:cir|2jeron:aer|4ijeron:ecir|2yeron:r{í,ui,ee,cae}|2eron:ñir|4iñeron:eñir|4eron:lirse~2se:aron{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|4r:ieron{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|8entirse:pintieron|5erse:vieron{o,tre}|7ar:uvieron{d,st}|5eír:rieron|5er:rrieron|6ir:fueron|2:añeron~2fueron:ir|2uvieron:andar,estar|7intieron:sentirse|2ieron:dar"
+      "first": "1:r|2í:er|3fui:ser~2é:ar|3qué:car|2ué:gar|3cé:zar|3üé:guar|2í:ir,oser|4use:oner|4ise:erer|4uve:ener|3je:cir|2je:raer|4ije:ecir|4ice:acer{f,h}|4ine:enir|4ude:oder|4upe:aber|2e:guiar|4ube:haber~1er:í{eb,met,c,em,om,teg,og,ced,nd,rd,rr,p,cre,le,v,añ,ol,val,a}|1ir:urrí,rví,iví|0r:eí,oí~2fui:ir|2uve:andar,estar|2i:dar,ver",
+      "second": "2iste:er|3fuiste:ser|4udiste:oder~1ste:r|4ubiste:haber|4iciste:acer{f,h}|4usiste:oner|4isiste:erer|2iste:oser|4uviste:ener|3jiste:cir|2jiste:aer|4ijiste:ecir|4upiste:aber|4iniste:enir|2íste:eer,caer~4er:ste{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|3r:ste{rvi,ivi,urri,reí}|6oder:pudiste~2fuiste:ir|2uviste:andar,estar|2iste:dar",
+      "third": "1ó:r|3fue:ser|2ió:oser|2ó:ñer,ñir,llir|2yó:ír|3ió:eír~2ó:ar|2ió:er|5intió:entir|5irtió:ertir|4itió:etir|5istió:estir|4idió:edir|5urmió:ormir|4igió:egir|1ó:guir|5iguió:eguir|4irió:erir|4urió:orir|5irvió:ervir|2yó:uir,eer,caer|4iñó:eñir|4uso:oner|4iso:erer|4uvo:ener|3jo:cir|2jo:aer|4ijo:ecir|4izo:acer{f,h}|2o:iar{cr,gu}|4ino:enir|4udo:oder|4upo:aber|4ubo:haber~1r:ió{ib,ub,t{r,mi,sis,a},cid,ud,ad,im,um,g{iri,xi,fli,r,n},ufr,urr,br,iv,n,sal,pl}|1ar:ió{c{un,va,pre,vor,o,i,u},od,tud,u,f,ar,p,nv,liv}|2er:ió{noc,rr,omp}|2eír:rió|1ir:ulló,uñó|1er:tañó~2fue:ir|2uvo:andar,estar|2yó:oír|2io:dar,ver|3io:reír",
+      "firstPlural": "2imos:er|3fuimos:ser|4udimos:oder~1mos:r|4ubimos:haber|4icimos:acer{f,h}|4usimos:oner|4isimos:erer|2imos:oser|4uvimos:ener|3jimos:cir|2jimos:aer|4ijimos:ecir|4upimos:aber|4inimos:enir|2ímos:eer,caer~4er:mos{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|3r:mos{rvi,ivi,urri,reí}|6oder:pudimos~2fuimos:ir|2uvimos:andar,estar|2imos:dar",
+      "secondPlural": "2isteis:er|3fuisteis:ser|4udisteis:oder~1steis:r|4ubisteis:haber|4icisteis:acer{f,h}|4usisteis:oner|4isisteis:erer|2isteis:oser|4uvisteis:ener|3jisteis:cir|2jisteis:aer|4ijisteis:ecir|4upisteis:aber|4inisteis:enir|2ísteis:eer,caer~6er:steis{i{eb,met,c,v,em,om,teg,og,ced,nd,rd,rr,p,añ,ol,val},creí}|5r:steis{rvi,ivi,urri,reí}|8oder:pudisteis~2fuisteis:ir|2uvisteis:andar,estar|2isteis:dar",
+      "thirdPlural": "3fueron:ser|2ieron:oser|0on:ñer|1eron:ir|3ieron:eír~0on:r|2ieron:er|4ubieron:haber|5intieron:entir|5irtieron:ertir|4itieron:etir|5istieron:estir|4icieron:acer{f,h}|4usieron:oner|4isieron:erer|4uvieron:ener|5irvieron:ervir|5urmieron:ormir|4igieron:egir|4idieron:edir|4udieron:oder|4irieron:erir|4urieron:orir|4upieron:aber|4inieron:enir|1eron:guir|5iguieron:eguir|3jeron:cir|2jeron:aer|4ijeron:ecir|2yeron:r{í,ui,ee,cae}|2eron:ñir,llir|4iñeron:eñir~4r:ieron{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|5eír:rieron|5er:rrieron|2:añeron~2fueron:ir|2uvieron:andar,estar|2ieron:dar"
     },
     "imperfectTense": {
-      "first": "2ía:ir|1a:ír|3ba:rse|4ía:rse{i,e}~1ba:r|2ía:er~2rse:aba{fili,icid}|2ir:ía{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|2er:ía{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|1r:reía|3ser:era~1ba:ir|3era:ser|2ía:r{quere,te,vi,vivi,premi}|1a:oír|1ía:ver",
-      "second": "2ías:ir|1as:ír|3bas:rse|4ías:rse{i,e}~1bas:r|2ías:er~3rse:abas{fili,icid}|3ir:ías{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|3er:ías{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|2r:reías|4ser:eras~1bas:ir|3eras:ser|2ías:r{quere,te,vi,vivi,premi}|1as:oír|1ías:ver",
-      "third": "2ía:ir|1a:ír|3ba:rse|4ía:rse{i,e}~1ba:r|2ía:er~2rse:aba{fili,icid}|2ir:ía{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|2er:ía{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|1r:reía|3ser:era~1ba:ir|3era:ser|2ía:r{quere,te,vi,vivi,premi}|1a:oír|1ía:ver",
-      "firstPlural": "1amos:r|2íamos:ir|4ábamos:arse|4íamos:rse{i,e}~2ábamos:ar|2íamos:er~6arse:ábamos{fili,icid}|6ir:íbamos|5ir:íamos{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|5er:íamos{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|4r:reíamos|6ser:éramos~2íbamos:ir|3éramos:ser|2íamos:r{quere,te,vi,vivi,premi}|1amos:oír|1íamos:ver",
-      "secondPlural": "2íais:ir|1ais:ír|3bais:rse|4íais:rse{i,e}~1bais:r|2íais:er~4rse:abais{fili,icid}|4ir:íais{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|4er:íais{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|3r:reíais|5ser:erais~1bais:ir|3erais:ser|2íais:r{quere,te,vi,vivi,premi}|1ais:oír|1íais:ver",
-      "thirdPlural": "2ían:ir|1an:ír|3ban:rse|4ían:rse{i,e}~1ban:r|2ían:er~3rse:aban{fili,icid}|3ir:ían{ib,ub,umb,t{,ver{i,d,n},rre,pe,le},c{de,trade,u,ar},n,im,rm,um,g,d,u,r,sorr,urr,p,erv,breviv,uv,ñ,scontra,btra,sa,l{bo,go,po,sa,l,p},uz,ü,ss}|3er:ían{t{on,man,er,e,us,aba,eba,b},dec{a,an,be},on,ten,g{te,emer,o,an},d{ce,fe,en,on,po,r},rgu,ofr,rr,cr,omp,cre,ferv,añ}|2r:reían|4ser:eran~1ban:ir|3eran:ser|2ían:r{quere,te,vi,vivi,premi}|1an:oír|1ían:ver"
+      "first": "2ía:er|1a:ír~1ba:r|2ía:ir~2er:ía{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|2ir:ía{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|1r:reía~1ba:ir|3era:ser|2ía:querer,verter,rendir|1a:oír|1ía:ver",
+      "second": "2ías:er|1as:ír~1bas:r|2ías:ir~3er:ías{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|3ir:ías{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|2r:reías~1bas:ir|3eras:ser|2ías:querer,verter,rendir|1as:oír|1ías:ver",
+      "third": "2ía:er|1a:ír~1ba:r|2ía:ir~2er:ía{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|2ir:ía{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|1r:reía~1ba:ir|3era:ser|2ía:querer,verter,rendir|1a:oír|1ía:ver",
+      "firstPlural": "1amos:r|2íamos:er~2ábamos:ar|2íamos:ir~5er:íamos{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|5ir:íamos{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|4r:reíamos~2íbamos:ir|3éramos:ser|2íamos:querer,verter,rendir|1amos:oír|1íamos:ver",
+      "secondPlural": "2íais:er|1ais:ír~1bais:r|2íais:ir~4er:íais{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|4ir:íais{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|3r:reíais~1bais:ir|3erais:ser|2íais:querer,verter,rendir|1ais:oír|1íais:ver",
+      "thirdPlural": "2ían:er|1an:ír~1ban:r|2ían:ir~3er:ían{b,met,c,adec,bedec,on,ten,tem,om,am,teg,emerg,og,d{ce,en,on,o,r},rr,omp,e,cre,v,añ,o,a,ol,val,el,s,j}|3ir:ían{ceb,ib,ub,c{de,trade,u,ar},urr,rv,iv}|2r:reían~1ban:ir|3eran:ser|2ían:querer,verter,rendir|1an:oír|1ían:ver"
     },
     "futureTense": {
-      "first": "2dré:enir,alir|2iré:ír|2é:se|4dré:nerse~0é:|3ré:acer{f,h}|2dré:ner,aler|2ré:er{od,er,ab}~1se:ré{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|1:aré{nf,ch}|3ír:iré{e,o}|3ir:dré{ven,sal}~2é:sentirse|4iré:decir",
-      "second": "2drás:enir,alir|2irás:ír|2ás:se|4drás:nerse~0ás:|3rás:acer{f,h}|2drás:ner,aler|2rás:er{od,er,ab}~2se:rás{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|2:arás{nf,ch}|4ír:irás{e,o}|4ir:drás{ven,sal}~2ás:sentirse|4irás:decir",
-      "third": "2drá:enir,alir|2irá:ír|2á:se|4drá:nerse~0á:|3rá:acer{f,h}|2drá:ner,aler|2rá:er{od,er,ab}~1se:rá{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|1:ará{nf,ch}|3ír:irá{e,o}|3ir:drá{ven,sal}~2á:sentirse|4irá:decir",
-      "firstPlural": "2dremos:enir,alir|2iremos:ír|2emos:se|4dremos:nerse~0emos:|3remos:acer{f,h}|2dremos:ner,aler|2remos:er{od,er,ab}~4se:remos{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|4:aremos{nf,ch}|6ír:iremos{e,o}|6ir:dremos{ven,sal}~2emos:sentirse|4iremos:decir",
-      "secondPlural": "2dréis:enir,alir|2iréis:ír|2éis:se|4dréis:nerse~0éis:|3réis:acer{f,h}|2dréis:ner,aler|2réis:er{od,er,ab}~3se:réis{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|3:aréis{nf,ch}|5ír:iréis{e,o}|5ir:dréis{ven,sal}~2éis:sentirse|4iréis:decir",
-      "thirdPlural": "2drán:enir,alir|2irán:ír|2án:se|4drán:nerse~0án:|3rán:acer{f,h}|2drán:ner,aler|2rán:er{od,er,ab}~2se:rán{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|2:arán{nf,ch}|4ír:irán{e,o}|4ir:drán{ven,sal}~2án:sentirse|4irán:decir"
+      "first": "2dré:enir,alir|2iré:ír~0é:r|3ré:acer{f,h}|2dré:ner,aler|2ré:er{od,er,ab}~1:aré{nf,ch}|3ír:iré{e,o}|3ir:dré{ven,sal}~4iré:decir",
+      "second": "2drás:enir,alir|2irás:ír~0ás:r|3rás:acer{f,h}|2drás:ner,aler|2rás:er{od,er,ab}~2:arás{nf,ch}|4ír:irás{e,o}|4ir:drás{ven,sal}~4irás:decir",
+      "third": "2drá:enir,alir|2irá:ír~0á:r|3rá:acer{f,h}|2drá:ner,aler|2rá:er{od,er,ab}~1:ará{nf,ch}|3ír:irá{e,o}|3ir:drá{ven,sal}~4irá:decir",
+      "firstPlural": "2dremos:enir,alir|2iremos:ír~0emos:r|3remos:acer{f,h}|2dremos:ner,aler|2remos:er{od,er,ab}~4:aremos{nf,ch}|6ír:iremos{e,o}|6ir:dremos{ven,sal}~4iremos:decir",
+      "secondPlural": "2dréis:enir,alir|2iréis:ír~0éis:r|3réis:acer{f,h}|2dréis:ner,aler|2réis:er{od,er,ab}~3:aréis{nf,ch}|5ír:iréis{e,o}|5ir:dréis{ven,sal}~4iréis:decir",
+      "thirdPlural": "2drán:enir,alir|2irán:ír~0án:r|3rán:acer{f,h}|2drán:ner,aler|2rán:er{od,er,ab}~2:arán{nf,ch}|4ír:irán{e,o}|4ir:drán{ven,sal}~4irán:decir"
     },
     "conditional": {
-      "first": "2dría:enir,alir|2iría:ír|2ía:se|4dría:nerse~0ía:|3ría:acer{f,h}|2dría:ner,aler|2ría:er{od,er,ab}~2se:ría{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|2:aría{nf,ch}|4ír:iría{e,o}|4ir:dría{ven,sal}~2ía:sentirse|4iría:decir",
-      "second": "2drías:enir,alir|2irías:ír|2ías:se|4drías:nerse~0ías:|3rías:acer{f,h}|2drías:ner,aler|2rías:er{od,er,ab}~3se:rías{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|3:arías{nf,ch}|5ír:irías{e,o}|5ir:drías{ven,sal}~2ías:sentirse|4irías:decir",
-      "third": "2dría:enir,alir|2iría:ír|2ía:se|4dría:nerse~0ía:|3ría:acer{f,h}|2dría:ner,aler|2ría:er{od,er,ab}~2se:ría{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|2:aría{nf,ch}|4ír:iría{e,o}|4ir:dría{ven,sal}~2ía:sentirse|4iría:decir",
-      "firstPlural": "2dríamos:enir,alir|2iríamos:ír|2íamos:se|4dríamos:nerse~0íamos:|3ríamos:acer{f,h}|2dríamos:ner,aler|2ríamos:er{od,er,ab}~5se:ríamos{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|5:aríamos{nf,ch}|7ír:iríamos{e,o}|7ir:dríamos{ven,sal}~2íamos:sentirse|4iríamos:decir",
-      "secondPlural": "2dríais:enir,alir|2iríais:ír|2íais:se|4dríais:nerse~0íais:|3ríais:acer{f,h}|2dríais:ner,aler|2ríais:er{od,er,ab}~4se:ríais{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|4:aríais{nf,ch}|6ír:iríais{e,o}|6ir:dríais{ven,sal}~2íais:sentirse|4iríais:decir",
-      "thirdPlural": "2drían:enir,alir|2irían:ír|2ían:se|4drían:nerse~0ían:|3rían:acer{f,h}|2drían:ner,aler|2rían:er{od,er,ab}~3se:rían{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},ove,treve,penti,lli}|3:arían{nf,ch}|5ír:irían{e,o}|5ir:drían{ven,sal}~2ían:sentirse|4irían:decir"
+      "first": "2dría:enir,alir|2iría:ír~0ía:r|3ría:acer{f,h}|2dría:ner,aler|2ría:er{od,er,ab}~2:aría{nf,ch}|4ír:iría{e,o}|4ir:dría{ven,sal}~4iría:decir",
+      "second": "2drías:enir,alir|2irías:ír~0ías:r|3rías:acer{f,h}|2drías:ner,aler|2rías:er{od,er,ab}~3:arías{nf,ch}|5ír:irías{e,o}|5ir:drías{ven,sal}~4irías:decir",
+      "third": "2dría:enir,alir|2iría:ír~0ía:r|3ría:acer{f,h}|2dría:ner,aler|2ría:er{od,er,ab}~2:aría{nf,ch}|4ír:iría{e,o}|4ir:dría{ven,sal}~4iría:decir",
+      "firstPlural": "2dríamos:enir,alir|2iríamos:ír~0íamos:r|3ríamos:acer{f,h}|2dríamos:ner,aler|2ríamos:er{od,er,ab}~5:aríamos{nf,ch}|7ír:iríamos{e,o}|7ir:dríamos{ven,sal}~4iríamos:decir",
+      "secondPlural": "2dríais:enir,alir|2iríais:ír~0íais:r|3ríais:acer{f,h}|2dríais:ner,aler|2ríais:er{od,er,ab}~4:aríais{nf,ch}|6ír:iríais{e,o}|6ir:dríais{ven,sal}~4iríais:decir",
+      "thirdPlural": "2drían:enir,alir|2irían:ír~0ían:r|3rían:acer{f,h}|2drían:ner,aler|2rían:er{od,er,ab}~3:arían{nf,ch}|5ír:irían{e,o}|5ir:drían{ven,sal}~4irían:decir"
     },
     "subjunctive": {
-      "first": "2a:er|2ga:ner,ler|3ja:ger|4iera:erer|4iegue:negar|5iente:lentar|2e:cuar|3zca:cir|4iga:ecir|2iga:ír|4e:arse|7iebre:ebrarse|5que:carse|7iente:entarse|7ueste:ostarse|7ierte:ertarse|5íe:riarse|7uerde:ordarse|5úe:uarse|6iegue:egarse|4a:rse{e,di,ri}|4ga:nerse|5zca:cerse|6ueva:overse|4vaya:irse|7ienta:entirse|7ista:estirse|7ierta:ertirse|7uerma:ormirse~2a:ir|3zca:cer|2ya:uir|3a:guir|3ga:acer{f,h}|2ga:enir,alir|5iga:eguir|2iga:aer|4ita:etir|5ienta:entir|5ista:estir|5ierta:ertir|5uerma:ormir|4ueda:oder|5ienda:ender{c,t,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|3ja:gir|4ija:egir|4iña:eñir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|4epa:aber|5quepa:caber|1a:ver|4a:lirse|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|2ue:gar|5uelgue:olgar|4uegue:ogar|3que:car|5ueste:ostar|5uente:contar|5ierte:ertar|4iete:apretar|6uestre:ostrar|6uentre:ontrar|5ierre:errar|4üere:gorar|5iebre:uebrar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|5uerde:cordar|5iende:endar|4ueve:ovar|4ueñe:oñar|3íe:iar{r,u,ac,f,nv}|5ierne:ernar|4uene:sonar|4uele:volar|5iense:ensar|4úse:husar|4iese:esar{v,f}|3úe:uar|4uebe:probar|3üe:guar~3cir:uzca|4ir:vaya|2er:ga{ten,on,val}|3ecir:diga|3ír:oiga|1ir:a{mit,sist,cid,urr,pl}|1er:a{et,om,em,ed,nd,rr,añ,p,e,s,eb}|5entirse:pienta|2gir:ija{ir,fl,x}|2ger:eja,oja|1erse:eva|1r:sea|5oler:huela|5egar:iegue|4gar:juegue|5entar:iente|1arse:e{ct,ter,uej,nce}|5errar:yerre|4elar:iele|1ar:é~5iente:sentar|5yerre:errar|4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|1a:ser|2vaya:ir|3egue:jugar|4iera:querer",
-      "second": "2as:er|2gas:ner,ler|3jas:ger|4ieras:erer|4iegues:negar|5ientes:lentar|2es:cuar|3zcas:cir|4igas:ecir|2igas:ír|4es:arse|7iebres:ebrarse|5ques:carse|7ientes:entarse|7uestes:ostarse|7iertes:ertarse|5íes:riarse|7uerdes:ordarse|5úes:uarse|6iegues:egarse|4as:rse{e,di,ri}|4gas:nerse|5zcas:cerse|6uevas:overse|4vayas:irse|7ientas:entirse|7istas:estirse|7iertas:ertirse|7uermas:ormirse~2as:ir|3zcas:cer|2yas:uir|3as:guir|3gas:acer{f,h}|2gas:enir,alir|5igas:eguir|2igas:aer|4itas:etir|5ientas:entir|5istas:estir|5iertas:ertir|5uermas:ormir|4uedas:oder|5iendas:ender{c,t,ef}|4idas:edir|5ierdas:erder|4ieras:erir|4ueras:orir|3jas:gir|4ijas:egir|4iñas:eñir|5uelvas:olver|5irvas:ervir|5iervas:hervir|4uevas:over|4epas:aber|5quepas:caber|1as:ver|4as:lirse|4uelas:oler|3ías:eír|4íbas:ohibir|3zas:cer{r,n}|5uerzas:orcer|2es:ar|2ues:gar|5uelgues:olgar|4uegues:ogar|3ques:car|5uestes:ostar|5uentes:contar|5iertes:ertar|4ietes:apretar|6uestres:ostrar|6uentres:ontrar|5ierres:errar|4üeres:gorar|5iebres:uebrar|3ces:zar|4ieces:pezar|5uerces:orzar|5iences:enzar|5uerdes:cordar|5iendes:endar|4ueves:ovar|4ueñes:oñar|3íes:iar{r,u,ac,f,nv}|5iernes:ernar|4uenes:sonar|4ueles:volar|5ienses:ensar|4úses:husar|4ieses:esar{v,f}|3úes:uar|4uebes:probar|3ües:guar~4cir:uzcas|5ir:vayas|3er:gas{ten,on,val}|4ecir:digas|4ír:oigas|2ir:as{mit,sist,cid,urr,pl}|2er:as{et,om,em,ed,nd,rr,añ,p,e,s,eb}|6entirse:pientas|3gir:ijas{ir,fl,x}|3ger:jas{e,o}|2erse:evas|2r:seas|6oler:huelas|6egar:iegues|5gar:juegues|6entar:ientes|2arse:es{ct,ter,uej,nce}|6errar:yerres|5elar:ieles|2ar:és~5ientes:sentar|5yerres:errar|4huelas:oler|2és:estar|4ieles:helar|4iegues:regar|1as:ser|2vayas:ir|3egues:jugar|4ieras:querer",
-      "third": "2a:er|2ga:ner,ler|3ja:ger|4iera:erer|4iegue:negar|5iente:lentar|2e:cuar|3zca:cir|4iga:ecir|2iga:ír|4e:arse|7iebre:ebrarse|5que:carse|7iente:entarse|7ueste:ostarse|7ierte:ertarse|5íe:riarse|7uerde:ordarse|5úe:uarse|6iegue:egarse|4a:rse{e,di,ri}|4ga:nerse|5zca:cerse|6ueva:overse|4vaya:irse|7ienta:entirse|7ista:estirse|7ierta:ertirse|7uerma:ormirse~2a:ir|3zca:cer|2ya:uir|3a:guir|3ga:acer{f,h}|2ga:enir,alir|5iga:eguir|2iga:aer|4ita:etir|5ienta:entir|5ista:estir|5ierta:ertir|5uerma:ormir|4ueda:oder|5ienda:ender{c,t,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|3ja:gir|4ija:egir|4iña:eñir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|4epa:aber|5quepa:caber|1a:ver|4a:lirse|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|2ue:gar|5uelgue:olgar|4uegue:ogar|3que:car|5ueste:ostar|5uente:contar|5ierte:ertar|4iete:apretar|6uestre:ostrar|6uentre:ontrar|5ierre:errar|4üere:gorar|5iebre:uebrar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|5uerde:cordar|5iende:endar|4ueve:ovar|4ueñe:oñar|3íe:iar{r,u,ac,f,nv}|5ierne:ernar|4uene:sonar|4uele:volar|5iense:ensar|4úse:husar|4iese:esar{v,f}|3úe:uar|4uebe:probar|3üe:guar~3cir:uzca|4ir:vaya|2er:ga{ten,on,val}|3ecir:diga|3ír:oiga|1ir:a{mit,sist,cid,urr,pl}|1er:a{et,om,em,ed,nd,rr,añ,p,e,s,eb}|5entirse:pienta|2gir:ija{ir,fl,x}|2ger:eja,oja|1erse:eva|1r:sea|5oler:huela|5egar:iegue|4gar:juegue|5entar:iente|1arse:e{ct,ter,uej,nce}|5errar:yerre|4elar:iele|1ar:é~5iente:sentar|5yerre:errar|4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|1a:ser|2vaya:ir|3egue:jugar|4iera:querer",
-      "firstPlural": "2gamos:ner,alir|1amos:ever|3jamos:ger|2amos:ir|3zcamos:cir|4igamos:ecir|2igamos:ír|4emos:arse|5quemos:carse|4uemos:garse|4amos:rse{e,di,ri}|4gamos:nerse|5zcamos:cerse|4vayamos:irse|7intamos:entirse|7istamos:estirse|7irtamos:ertirse|7urmamos:ormirse~2amos:er|3zcamos:cer|2yamos:uir|3amos:guir|3gamos:acer{f,h}|2gamos:enir,aler|5igamos:eguir|2igamos:aer|4itamos:etir|5intamos:entir|5istamos:estir|5irtamos:ertir|5urmamos:ormir|4idamos:edir|4iramos:erir|4uramos:orir|3jamos:gir|4ijamos:egir|4iñamos:eñir|5irvamos:ervir|4epamos:aber|5quepamos:caber|4amos:lirse|3iamos:eír|3zamos:cer{r,n}|2emos:ar|2uemos:gar|3quemos:car|3cemos:zar|3üemos:guar~6cir:uzcamos|7ir:vayamos|5er:ngamos{te,o}|6ecir:digamos|6ír:oigamos|5ir:salgamos|4ir:amos{t,mit,sist,um,im,cid,ad,ud,fr,br,urr,uñ,iv,pl,b,n}|4er:amos{et,ol,eb}|7entirse:pintamos|5gir:ijamos{ir,fl,x}|5ger:jamos{e,o}|4erse:evamos|4r:eamos{v,s}|4arse:emos{ct,ter,uej,nce}~1amos:ver,ser|2vayamos:ir",
-      "secondPlural": "2gáis:ner,alir|1áis:ever|3jáis:ger|2éis:opezar|2áis:ir|3zcáis:cir|4igáis:ecir|2igáis:ír|4éis:arse|5quéis:carse|4uéis:garse|4áis:rse{e,di,ri}|4gáis:nerse|5zcáis:cerse|4vayáis:irse|7intáis:entirse|7istáis:estirse|7irtáis:ertirse|7urmáis:ormirse~2áis:er|3zcáis:cer|2yáis:uir|3áis:guir|3gáis:acer{f,h}|2gáis:enir,aler|5igáis:eguir|2igáis:aer|4itáis:etir|5intáis:entir|5istáis:estir|5irtáis:ertir|5urmáis:ormir|4idáis:edir|4iráis:erir|4uráis:orir|3jáis:gir|4ijáis:egir|4iñáis:eñir|5irváis:ervir|4epáis:aber|5quepáis:caber|4áis:lirse|3iáis:eír|3záis:cer{r,n}|2éis:ar|2uéis:gar|3quéis:car|3céis:zar|3üéis:guar~5cir:uzcáis|6ir:vayáis|4er:ngáis{te,o}|5ecir:digáis|5ír:oigáis|4ir:salgáis|3ir:áis{t,mit,sist,um,im,cid,ad,ud,fr,br,urr,uñ,iv,pl,b,n}|3er:áis{et,ol,eb}|6entirse:pintáis|4gir:ijáis{ir,fl,x}|4ger:jáis{e,o}|3erse:eváis|3r:eáis{v,s}|3arse:éis{ct,ter,uej,nce}|3ar:eis~2eis:dar|1áis:ver,ser|2vayáis:ir",
-      "thirdPlural": "2an:er|2gan:ner,ler|3jan:ger|4ieran:erer|4ieguen:negar|5ienten:lentar|2en:cuar|3zcan:cir|4igan:ecir|2igan:ír|4en:arse|7iebren:ebrarse|5quen:carse|7ienten:entarse|7uesten:ostarse|7ierten:ertarse|5íen:riarse|7uerden:ordarse|5úen:uarse|6ieguen:egarse|4an:rse{e,di,ri}|4gan:nerse|5zcan:cerse|6uevan:overse|4vayan:irse|7ientan:entirse|7istan:estirse|7iertan:ertirse|7uerman:ormirse~2an:ir|3zcan:cer|2yan:uir|3an:guir|3gan:acer{f,h}|2gan:enir,alir|5igan:eguir|2igan:aer|4itan:etir|5ientan:entir|5istan:estir|5iertan:ertir|5uerman:ormir|4uedan:oder|5iendan:ender{c,t,ef}|4idan:edir|5ierdan:erder|4ieran:erir|4ueran:orir|3jan:gir|4ijan:egir|4iñan:eñir|5uelvan:olver|5irvan:ervir|5iervan:hervir|4uevan:over|4epan:aber|5quepan:caber|1an:ver|4an:lirse|4uelan:oler|3ían:eír|4íban:ohibir|3zan:cer{r,n}|5uerzan:orcer|2en:ar|2uen:gar|5uelguen:olgar|4ueguen:ogar|3quen:car|5uesten:ostar|5uenten:contar|5ierten:ertar|4ieten:apretar|6uestren:ostrar|6uentren:ontrar|5ierren:errar|4üeren:gorar|5iebren:uebrar|3cen:zar|4iecen:pezar|5uercen:orzar|5iencen:enzar|5uerden:cordar|5ienden:endar|4ueven:ovar|4ueñen:oñar|3íen:iar{r,u,ac,f,nv}|5iernen:ernar|4uenen:sonar|4uelen:volar|5iensen:ensar|4úsen:husar|4iesen:esar{v,f}|3úen:uar|4ueben:probar|3üen:guar~4cir:uzcan|5ir:vayan|3er:gan{ten,on,val}|4ecir:digan|4ír:oigan|2ir:an{mit,sist,cid,urr,pl}|2er:an{et,om,em,ed,nd,rr,añ,p,e,s,eb}|6entirse:pientan|3gir:ijan{ir,fl,x}|3ger:jan{e,o}|2erse:evan|2r:sean|6oler:huelan|6egar:ieguen|5gar:jueguen|6entar:ienten|2arse:en{ct,ter,uej,nce}|6errar:yerren|5elar:ielen|2ar:én~5ienten:sentar|5yerren:errar|4huelan:oler|2én:estar|4ielen:helar|4ieguen:regar|1an:ser|2vayan:ir|3eguen:jugar|4ieran:querer"
+      "first": "2a:er|2ga:ner,ler|3ja:ger|4iera:erer|2e:cuar|3era:irir|3zca:cir|4iga:ecir|2iga:ír~2a:ir,trever|3zca:cer|2ya:uir|3ya:haber|3a:guir|3ga:acer{f,h}|2ga:enir,alir|5iga:eguir|2iga:aer|4ita:etir|5ienta:entir|5ista:estir|5ierta:ertir|5uerma:ormir|4ueda:oder|5ienda:ender{c,t,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|3ja:gir|4ija:egir|4iña:eñir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|4epa:aber|5quepa:caber|1a:ver|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|2ue:gar|5uelgue:olgar|4iegue:egar{n,c}|4uegue:ogar|3que:car|5ueste:ostar|5iente:lentar|5uente:contar|5ierte:ertar|4iete:apretar|6uestre:ostrar|6uentre:ontrar|5ierre:errar|4üere:gorar|5iebre:uebrar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|5uerde:cordar|5iende:endar|4ueve:ovar|4ieve:nevar|4ueñe:oñar|3íe:iar{r,u,ac,f,nv}|5ierne:ernar|4uene:sonar|4uele:olar{v,s}|5iense:ensar|4úse:husar|4iese:esar{v,f}|3úe:uar|4uebe:probar|3üe:guar~3cir:uzca|2er:ga{ten,on,val}|3ecir:diga|3ír:oiga|1ir:a{mit,sist,cid,urr}|1er:a{et,om,em,ed,nd,rr,añ,p,e,s,eb}|3rir:uiera|4erir:equiera|2gir:ija{ir,fl,x}|2ger:eja,oja~5iente:sentar|5yerre:errar|4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|1a:ser|2vaya:ir|3egue:jugar|4iera:querer",
+      "second": "2as:er|2gas:ner,ler|3jas:ger|4ieras:erer|2es:cuar|3eras:irir|3zcas:cir|4igas:ecir|2igas:ír~2as:ir,trever|3zcas:cer|2yas:uir|3yas:haber|3as:guir|3gas:acer{f,h}|2gas:enir,alir|5igas:eguir|2igas:aer|4itas:etir|5ientas:entir|5istas:estir|5iertas:ertir|5uermas:ormir|4uedas:oder|5iendas:ender{c,t,ef}|4idas:edir|5ierdas:erder|4ieras:erir|4ueras:orir|3jas:gir|4ijas:egir|4iñas:eñir|5uelvas:olver|5irvas:ervir|5iervas:hervir|4uevas:over|4epas:aber|5quepas:caber|1as:ver|4uelas:oler|3ías:eír|4íbas:ohibir|3zas:cer{r,n}|5uerzas:orcer|2es:ar|2ues:gar|5uelgues:olgar|4iegues:egar{n,c}|4uegues:ogar|3ques:car|5uestes:ostar|5ientes:lentar|5uentes:contar|5iertes:ertar|4ietes:apretar|6uestres:ostrar|6uentres:ontrar|5ierres:errar|4üeres:gorar|5iebres:uebrar|3ces:zar|4ieces:pezar|5uerces:orzar|5iences:enzar|5uerdes:cordar|5iendes:endar|4ueves:ovar|4ieves:nevar|4ueñes:oñar|3íes:iar{r,u,ac,f,nv}|5iernes:ernar|4uenes:sonar|4ueles:olar{v,s}|5ienses:ensar|4úses:husar|4ieses:esar{v,f}|3úes:uar|4uebes:probar|3ües:guar~4cir:uzcas|3er:gas{ten,on,val}|4ecir:digas|4ír:oigas|2ir:as{mit,sist,cid,urr}|2er:as{et,om,em,ed,nd,rr,añ,p,e,s,eb}|4rir:uieras|5erir:equieras|3gir:ijas{ir,fl,x}|3ger:jas{e,o}~5ientes:sentar|5yerres:errar|4huelas:oler|2és:estar|4ieles:helar|4iegues:regar|1as:ser|2vayas:ir|3egues:jugar|4ieras:querer",
+      "third": "2a:er|2ga:ner,ler|3ja:ger|4iera:erer|2e:cuar|3era:irir|3zca:cir|4iga:ecir|2iga:ír~2a:ir,trever|3zca:cer|2ya:uir|3ya:haber|3a:guir|3ga:acer{f,h}|2ga:enir,alir|5iga:eguir|2iga:aer|4ita:etir|5ienta:entir|5ista:estir|5ierta:ertir|5uerma:ormir|4ueda:oder|5ienda:ender{c,t,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|3ja:gir|4ija:egir|4iña:eñir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|4epa:aber|5quepa:caber|1a:ver|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|2ue:gar|5uelgue:olgar|4iegue:egar{n,c}|4uegue:ogar|3que:car|5ueste:ostar|5iente:lentar|5uente:contar|5ierte:ertar|4iete:apretar|6uestre:ostrar|6uentre:ontrar|5ierre:errar|4üere:gorar|5iebre:uebrar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|5uerde:cordar|5iende:endar|4ueve:ovar|4ieve:nevar|4ueñe:oñar|3íe:iar{r,u,ac,f,nv}|5ierne:ernar|4uene:sonar|4uele:olar{v,s}|5iense:ensar|4úse:husar|4iese:esar{v,f}|3úe:uar|4uebe:probar|3üe:guar~3cir:uzca|2er:ga{ten,on,val}|3ecir:diga|3ír:oiga|1ir:a{mit,sist,cid,urr}|1er:a{et,om,em,ed,nd,rr,añ,p,e,s,eb}|3rir:uiera|4erir:equiera|2gir:ija{ir,fl,x}|2ger:eja,oja~5iente:sentar|5yerre:errar|4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|1a:ser|2vaya:ir|3egue:jugar|4iera:querer",
+      "firstPlural": "2gamos:ner,alir|3jamos:ger|2amos:ir|3zcamos:cir|4igamos:ecir|2igamos:ír~2amos:er|3zcamos:cer|2yamos:uir|3yamos:haber|3amos:guir|3gamos:acer{f,h}|2gamos:enir,aler|5igamos:eguir|2igamos:aer|4itamos:etir|5intamos:entir|5istamos:estir|5irtamos:ertir|5urmamos:ormir|4idamos:edir|4iramos:erir|4uramos:orir|3jamos:gir|4ijamos:egir|4iñamos:eñir|5irvamos:ervir|4epamos:aber|5quepamos:caber|1amos:prever|3iamos:eír|3zamos:cer{r,n}|2emos:ar|2uemos:gar|3quemos:car|3cemos:zar|3üemos:guar~6cir:uzcamos|5er:ngamos{te,o}|6ecir:digamos|6ír:oigamos|5ir:salgamos|4ir:amos{t,mit,sist,um,im,cid,ad,ud,r{f,qui{d,n},b,ur},uñ,iv,l,b,n}|4er:amos{et,ol,eb}|5gir:ijamos{ir,fl,x}|5ger:jamos{e,o}~1amos:ver,ser|2vayamos:ir",
+      "secondPlural": "2gáis:ner,alir|3jáis:ger|2éis:opezar|2áis:ir|3zcáis:cir|4igáis:ecir|2igáis:ír~2áis:er|3zcáis:cer|2yáis:uir|3yáis:haber|3áis:guir|3gáis:acer{f,h}|2gáis:enir,aler|5igáis:eguir|2igáis:aer|4itáis:etir|5intáis:entir|5istáis:estir|5irtáis:ertir|5urmáis:ormir|4idáis:edir|4iráis:erir|4uráis:orir|3jáis:gir|4ijáis:egir|4iñáis:eñir|5irváis:ervir|4epáis:aber|5quepáis:caber|1áis:prever|3iáis:eír|3záis:cer{r,n}|2éis:ar|2uéis:gar|3quéis:car|3céis:zar|3üéis:guar~5cir:uzcáis|4er:ngáis{te,o}|5ecir:digáis|5ír:oigáis|4ir:salgáis|3ir:áis{t,mit,sist,um,im,cid,ad,ud,r{f,qui{d,n},b,ur},uñ,iv,l,b,n}|3er:áis{et,ol,eb}|4gir:ijáis{ir,fl,x}|4ger:jáis{e,o}~2eis:dar|1áis:ver,ser|2vayáis:ir",
+      "thirdPlural": "2an:er|2gan:ner,ler|3jan:ger|4ieran:erer|2en:cuar|3eran:irir|3zcan:cir|4igan:ecir|2igan:ír~2an:ir,trever|3zcan:cer|2yan:uir|3yan:haber|3an:guir|3gan:acer{f,h}|2gan:enir,alir|5igan:eguir|2igan:aer|4itan:etir|5ientan:entir|5istan:estir|5iertan:ertir|5uerman:ormir|4uedan:oder|5iendan:ender{c,t,ef}|4idan:edir|5ierdan:erder|4ieran:erir|4ueran:orir|3jan:gir|4ijan:egir|4iñan:eñir|5uelvan:olver|5irvan:ervir|5iervan:hervir|4uevan:over|4epan:aber|5quepan:caber|1an:ver|4uelan:oler|3ían:eír|4íban:ohibir|3zan:cer{r,n}|5uerzan:orcer|2en:ar|2uen:gar|5uelguen:olgar|4ieguen:egar{n,c}|4ueguen:ogar|3quen:car|5uesten:ostar|5ienten:lentar|5uenten:contar|5ierten:ertar|4ieten:apretar|6uestren:ostrar|6uentren:ontrar|5ierren:errar|4üeren:gorar|5iebren:uebrar|3cen:zar|4iecen:pezar|5uercen:orzar|5iencen:enzar|5uerden:cordar|5ienden:endar|4ueven:ovar|4ieven:nevar|4ueñen:oñar|3íen:iar{r,u,ac,f,nv}|5iernen:ernar|4uenen:sonar|4uelen:olar{v,s}|5iensen:ensar|4úsen:husar|4iesen:esar{v,f}|3úen:uar|4ueben:probar|3üen:guar~4cir:uzcan|3er:gan{ten,on,val}|4ecir:digan|4ír:oigan|2ir:an{mit,sist,cid,urr}|2er:an{et,om,em,ed,nd,rr,añ,p,e,s,eb}|4rir:uieran|5erir:equieran|3gir:ijan{ir,fl,x}|3ger:jan{e,o}~5ienten:sentar|5yerren:errar|4huelan:oler|2én:estar|4ielen:helar|4ieguen:regar|1an:ser|2vayan:ir|3eguen:jugar|4ieran:querer"
     },
     "imperfectSubjunctive": {
-      "first": "3fuera:ser|2iera:oser|0a:ñer|1era:ir|3iera:eír|2a:se|4iera:erse|6usiera:onerse|6uviera:enerse|4fuera:irse|7irtiera:ertirse|7intiera:entirse|7istiera:estirse|7urmiera:ormirse|3era:irse{d,r}~0a:|2iera:er|5intiera:entir|5irtiera:ertir|4itiera:etir|5istiera:estir|4iciera:acer{f,h}|4usiera:oner|4isiera:erer|4uviera:ener|5irviera:ervir|5urmiera:ormir|4igiera:egir|4idiera:edir|4udiera:oder|4iriera:erir|4uriera:orir|4upiera:aber|4iniera:enir|1era:guir|5iguiera:eguir|3jera:cir|2jera:aer|4ijera:ecir|2yera:r{í,ui,ee,cae}|2era:ñir|4iñera:eñir|4era:lirse~1se:ara{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|3r:iera{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|7entirse:pintiera|4erse:viera{o,tre}|6ar:uviera{d,st}|4eír:riera|4er:rriera|5ir:fuera|1:añera~2fuera:ir|2uviera:andar,estar|7intiera:sentirse|2iera:dar",
-      "second": "3fueras:ser|2ieras:oser|0as:ñer|1eras:ir|3ieras:eír|2as:se|4ieras:erse|6usieras:onerse|6uvieras:enerse|4fueras:irse|7irtieras:ertirse|7intieras:entirse|7istieras:estirse|7urmieras:ormirse|3eras:irse{d,r}~0as:|2ieras:er|5intieras:entir|5irtieras:ertir|4itieras:etir|5istieras:estir|4icieras:acer{f,h}|4usieras:oner|4isieras:erer|4uvieras:ener|5irvieras:ervir|5urmieras:ormir|4igieras:egir|4idieras:edir|4udieras:oder|4irieras:erir|4urieras:orir|4upieras:aber|4inieras:enir|1eras:guir|5iguieras:eguir|3jeras:cir|2jeras:aer|4ijeras:ecir|2yeras:r{í,ui,ee,cae}|2eras:ñir|4iñeras:eñir|4eras:lirse~2se:aras{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|4r:ieras{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|8entirse:pintieras|5erse:vieras{o,tre}|7ar:uvieras{d,st}|5eír:rieras|5er:rrieras|6ir:fueras|2:añeras~2fueras:ir|2uvieras:andar,estar|7intieras:sentirse|2ieras:dar",
-      "third": "3fuera:ser|2iera:oser|0a:ñer|1era:ir|3iera:eír|2a:se|4iera:erse|6usiera:onerse|6uviera:enerse|4fuera:irse|7irtiera:ertirse|7intiera:entirse|7istiera:estirse|7urmiera:ormirse|3era:irse{d,r}~0a:|2iera:er|5intiera:entir|5irtiera:ertir|4itiera:etir|5istiera:estir|4iciera:acer{f,h}|4usiera:oner|4isiera:erer|4uviera:ener|5irviera:ervir|5urmiera:ormir|4igiera:egir|4idiera:edir|4udiera:oder|4iriera:erir|4uriera:orir|4upiera:aber|4iniera:enir|1era:guir|5iguiera:eguir|3jera:cir|2jera:aer|4ijera:ecir|2yera:r{í,ui,ee,cae}|2era:ñir|4iñera:eñir|4era:lirse~1se:ara{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|3r:iera{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|7entirse:pintiera|4erse:viera{o,tre}|6ar:uviera{d,st}|4eír:riera|4er:rriera|5ir:fuera|1:añera~2fuera:ir|2uviera:andar,estar|7intiera:sentirse|2iera:dar",
-      "firstPlural": "1éramos:r|3fuéramos:ser|2iéramos:oser|2éramos:ñer|3iéramos:eír|4iéramos:erse|6usiéramos:onerse|6uviéramos:enerse|4áramos:arse|4fuéramos:irse|7irtiéramos:ertirse|7intiéramos:entirse|7istiéramos:estirse|7urmiéramos:ormirse|3éramos:irse{d,r}~2áramos:ar|2iéramos:er|5intiéramos:entir|5irtiéramos:ertir|4itiéramos:etir|5istiéramos:estir|4iciéramos:acer{f,h}|4usiéramos:oner|4isiéramos:erer|4uviéramos:ener|5irviéramos:ervir|5urmiéramos:ormir|4igiéramos:egir|4idiéramos:edir|4udiéramos:oder|4iriéramos:erir|4uriéramos:orir|4upiéramos:aber|4iniéramos:enir|1éramos:guir|5iguiéramos:eguir|3jéramos:cir|2jéramos:aer|4ijéramos:ecir|2yéramos:r{í,ui,ee,cae}|2éramos:ñir|4iñéramos:eñir|4éramos:lirse~6arse:áramos{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|6r:iéramos{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|10entirse:pintiéramos|7erse:viéramos{o,tre}|9ar:uviéramos{d,st}|7eír:riéramos|7er:rriéramos|8ir:fuéramos|6er:añéramos~2fuéramos:ir|2uviéramos:andar,estar|7intiéramos:sentirse|2iéramos:dar",
-      "secondPlural": "3fuerais:ser|2ierais:oser|0ais:ñer|1erais:ir|3ierais:eír|2ais:se|4ierais:erse|6usierais:onerse|6uvierais:enerse|4fuerais:irse|7irtierais:ertirse|7intierais:entirse|7istierais:estirse|7urmierais:ormirse|3erais:irse{d,r}~0ais:|2ierais:er|5intierais:entir|5irtierais:ertir|4itierais:etir|5istierais:estir|4icierais:acer{f,h}|4usierais:oner|4isierais:erer|4uvierais:ener|5irvierais:ervir|5urmierais:ormir|4igierais:egir|4idierais:edir|4udierais:oder|4irierais:erir|4urierais:orir|4upierais:aber|4inierais:enir|1erais:guir|5iguierais:eguir|3jerais:cir|2jerais:aer|4ijerais:ecir|2yerais:r{í,ui,ee,cae}|2erais:ñir|4iñerais:eñir|4erais:lirse~3se:arais{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|5r:ierais{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|9entirse:pintierais|6erse:vierais{o,tre}|8ar:uvierais{d,st}|6eír:rierais|6er:rrierais|7ir:fuerais|3:añerais~2fuerais:ir|2uvierais:andar,estar|7intierais:sentirse|2ierais:dar",
-      "thirdPlural": "3fueran:ser|2ieran:oser|0an:ñer|1eran:ir|3ieran:eír|2an:se|4ieran:erse|6usieran:onerse|6uvieran:enerse|4fueran:irse|7irtieran:ertirse|7intieran:entirse|7istieran:estirse|7urmieran:ormirse|3eran:irse{d,r}~0an:|2ieran:er|5intieran:entir|5irtieran:ertir|4itieran:etir|5istieran:estir|4icieran:acer{f,h}|4usieran:oner|4isieran:erer|4uvieran:ener|5irvieran:ervir|5urmieran:ormir|4igieran:egir|4idieran:edir|4udieran:oder|4irieran:erir|4urieran:orir|4upieran:aber|4inieran:enir|1eran:guir|5iguieran:eguir|3jeran:cir|2jeran:aer|4ijeran:ecir|2yeran:r{í,ui,ee,cae}|2eran:ñir|4iñeran:eñir|4eran:lirse~2se:aran{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam}|4r:ieran{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|8entirse:pintieran|5erse:vieran{o,tre}|7ar:uvieran{d,st}|5eír:rieran|5er:rrieran|6ir:fueran|2:añeran~2fueran:ir|2uvieran:andar,estar|7intieran:sentirse|2ieran:dar"
+      "first": "3fuera:ser|2iera:oser|0a:ñer|1era:ir|3iera:eír~0a:r|2iera:er|4ubiera:haber|5intiera:entir|5irtiera:ertir|4itiera:etir|5istiera:estir|4iciera:acer{f,h}|4usiera:oner|4isiera:erer|4uviera:ener|5irviera:ervir|5urmiera:ormir|4igiera:egir|4idiera:edir|4udiera:oder|4iriera:erir|4uriera:orir|4upiera:aber|4iniera:enir|1era:guir|5iguiera:eguir|3jera:cir|2jera:aer|4ijera:ecir|2yera:r{í,ui,ee,cae}|2era:ñir,llir|4iñera:eñir~3r:iera{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|4eír:riera|4er:rriera|1:añera~2fuera:ir|2uviera:andar,estar|2iera:dar",
+      "second": "3fueras:ser|2ieras:oser|0as:ñer|1eras:ir|3ieras:eír~0as:r|2ieras:er|4ubieras:haber|5intieras:entir|5irtieras:ertir|4itieras:etir|5istieras:estir|4icieras:acer{f,h}|4usieras:oner|4isieras:erer|4uvieras:ener|5irvieras:ervir|5urmieras:ormir|4igieras:egir|4idieras:edir|4udieras:oder|4irieras:erir|4urieras:orir|4upieras:aber|4inieras:enir|1eras:guir|5iguieras:eguir|3jeras:cir|2jeras:aer|4ijeras:ecir|2yeras:r{í,ui,ee,cae}|2eras:ñir,llir|4iñeras:eñir~4r:ieras{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|5eír:rieras|5er:rrieras|2:añeras~2fueras:ir|2uvieras:andar,estar|2ieras:dar",
+      "third": "3fuera:ser|2iera:oser|0a:ñer|1era:ir|3iera:eír~0a:r|2iera:er|4ubiera:haber|5intiera:entir|5irtiera:ertir|4itiera:etir|5istiera:estir|4iciera:acer{f,h}|4usiera:oner|4isiera:erer|4uviera:ener|5irviera:ervir|5urmiera:ormir|4igiera:egir|4idiera:edir|4udiera:oder|4iriera:erir|4uriera:orir|4upiera:aber|4iniera:enir|1era:guir|5iguiera:eguir|3jera:cir|2jera:aer|4ijera:ecir|2yera:r{í,ui,ee,cae}|2era:ñir,llir|4iñera:eñir~3r:iera{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|4eír:riera|4er:rriera|1:añera~2fuera:ir|2uviera:andar,estar|2iera:dar",
+      "firstPlural": "1éramos:r|3fuéramos:ser|2iéramos:oser|2éramos:ñer|3iéramos:eír~2áramos:ar|2iéramos:er|4ubiéramos:haber|5intiéramos:entir|5irtiéramos:ertir|4itiéramos:etir|5istiéramos:estir|4iciéramos:acer{f,h}|4usiéramos:oner|4isiéramos:erer|4uviéramos:ener|5irviéramos:ervir|5urmiéramos:ormir|4igiéramos:egir|4idiéramos:edir|4udiéramos:oder|4iriéramos:erir|4uriéramos:orir|4upiéramos:aber|4iniéramos:enir|1éramos:guir|5iguiéramos:eguir|3jéramos:cir|2jéramos:aer|4ijéramos:ecir|2yéramos:r{í,ui,ee,cae}|2éramos:ñir,llir|4iñéramos:eñir~6r:iéramos{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|7eír:riéramos|7er:rriéramos|6er:añéramos~2fuéramos:ir|2uviéramos:andar,estar|2iéramos:dar",
+      "secondPlural": "3fuerais:ser|2ierais:oser|0ais:ñer|1erais:ir|3ierais:eír~0ais:r|2ierais:er|4ubierais:haber|5intierais:entir|5irtierais:ertir|4itierais:etir|5istierais:estir|4icierais:acer{f,h}|4usierais:oner|4isierais:erer|4uvierais:ener|5irvierais:ervir|5urmierais:ormir|4igierais:egir|4idierais:edir|4udierais:oder|4irierais:erir|4urierais:orir|4upierais:aber|4inierais:enir|1erais:guir|5iguierais:eguir|3jerais:cir|2jerais:aer|4ijerais:ecir|2yerais:r{í,ui,ee,cae}|2erais:ñir,llir|4iñerais:eñir~5r:ierais{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|6eír:rierais|6er:rrierais|3:añerais~2fuerais:ir|2uvierais:andar,estar|2ierais:dar",
+      "thirdPlural": "3fueran:ser|2ieran:oser|0an:ñer|1eran:ir|3ieran:eír~0an:r|2ieran:er|4ubieran:haber|5intieran:entir|5irtieran:ertir|4itieran:etir|5istieran:estir|4icieran:acer{f,h}|4usieran:oner|4isieran:erer|4uvieran:ener|5irvieran:ervir|5urmieran:ormir|4igieran:egir|4idieran:edir|4udieran:oder|4irieran:erir|4urieran:orir|4upieran:aber|4inieran:enir|1eran:guir|5iguieran:eguir|3jeran:cir|2jeran:aer|4ijeran:ecir|2yeran:r{í,ui,ee,cae}|2eran:ñir,llir|4iñeran:eñir~4r:ieran{ib,ub,t{r,mi,sis,a},iv,im,um,g{iri,xi,fli,r,n},d{ci,cu,au,a},ufr,urr,br,n,sal,pl}|5eír:rieran|5er:rrieran|2:añeran~2fueran:ir|2uvieran:andar,estar|2ieran:dar"
     },
     "imperative": {
       "first": "~~~",
-      "second": "1:r{e{c{ya,e{en,aman,or,fr,bl,aqu},n},vend,pond},a{tig,rag,t{,n{gu,me,se,a}},r{mo,do,dmi,aspi,espi,p,r,a,ju,ig,nt,eb},z{oli,ti,ra,ha,van},preserv,iv,ev,c{e,lo,ovo,i{t,l,if{er,ur,s},r},ar,ta},pañ,bañ,d{ra,fa,abor,uar,u,in,ue,i},goci,uci,vi,j{a,i,se,o},en,in,amin,m,l{uil,r,ve,ña,g,i,gu,ab},us,cas,ns,e{c,pl,s,t},uch,ech,gu,ab,y}}|2as:ter,rer|2gas:detener|4iere:erer|4uevas:over|5uestes:costar|2es:ar{vant,prepar,erm,am,cu}|5iertes:ertar|3úa:ectuar|5igas:rseguir|4ige:egir|3zcas:cir|2e:hibir|4gas:erse|5zcas:cerse|4as:rse{de,ri}|4es:arse|7ientes:sentarse|5ques:carse|7uerdes:ordarse|4vayas:irse|7ientas:sentirse~1:r{,ega{p,v}}|2e:ir{duc{n,a},mbat,it,insist,fr,scubr,curr,um,v,ud,ad,g,l,gu}|4ice:edecir|6iégate:egarse|6écate:ecarse|6ócate:ocarse|7ércate:ercarse|7íllate:illarse|7úrlate:urlarse|5íate:iarse|7úntate:guntarse|7iéntate:entarse|7ústate:ustarse|6émate:emarse|7álmate:almarse|7ásmate:asmarse|7ánsate:ansarse|6ásate:asarse|6édate:edarse|6ídate:idarse|6ójate:ojarse|6éjate:ejarse|7úchate:ucharse|5úate:uarse|6áñate:añarse|8órciate:orciarse|7iébrate:ebrarse|7uérmete:ormirse|7iéntete:entirse|6ídete:idirse|6écete:uecerse|6évete:everse|4ite:mpetir|5iente:entir|5iste:estir|5ierte:ertir|4uere:orir|4iere:uerir|4iñe:eñir|5uerme:ormir|4ueve:lover|5ierve:hervir|5iende:ender{nc,t}|3íe:eír|2ye:r{í,ui{h,nstr,b,fl}}|5igue:eguir|2as:r{i,e{p,d,om,le}}|6uevas:overse|5uelvas:olver|5irvas:ervir|2yas:uir|3zcas:cer|4itas:etir|5ientas:sentir|7istas:estirse|7iertas:ertirse|5iertas:nvertir|4uedas:oder|5iendas:ender{nt,c,ef}|4idas:edir|5ierdas:erder|2gas:ner,ler,enir|3as:stinguir|4igas:ecir|2igas:caer|4ieras:erir|4as:lirse|4uelas:oler|3jas:oger|4iñas:reñir|4íbas:ohibir|3ías:nreír|3zas:rcer|5uerzas:orcer|2es:ar{,t{n,o,is,mi,vi,osi,bor,epor,nsul,fal,pe},min,scin,afirm,nform,astim}|4üeres:gorar|6uentres:ontrar|7uestes:ostarse|7iertes:ertarse|2ues:gar|4uegues:ogar|5uelgues:olgar|3ques:car|3íes:iar{u,ar,f}|5iernes:ernar|5uerdes:cordar|3ces:zar|5iences:enzar|4úses:husar|4ieses:esar{v,f}|5ienses:ensar|3úes:tuar|4uebes:probar|4iega:negar|5uesta:ostar|5ienta:lentar|5uenta:contar|4ieta:apretar|5ierra:errar|6uestra:ostrar|5iebra:uebrar|4ieza:pezar|5uerza:orzar|4ueña:oñar|5uerda:ecordar|5ienda:endar|4uela:volar|3ía:iar{r,ac,nv}|4uena:sonar|3úa:uar|4ueva:ovar|4ieva:nevar|4ón:poner{u,ro}|4én:ener|3z:acer{h,f}|2é:ever|2:alir~3edir:ide|3egir:ige{rr,el}|0r:ege,oge|1ir:ibe|5ir:vayas|4cerse:jezcas|4cir:uzcas|2er:etas,rras|2ir:sistas,cidas|3erse:tengas|4eguir:sigas|2irse:urras|6oler:huelas|4egir:ijas|2r:eas|2arse:es{r{te,mo,eg,mb},t,unt,ce,in,m,ud,fad,ll,icul,h}|7ostrar:uestres|6errar:yerres|6entar:ientes|6egar:iegues|2ar:illes,nches|5elar:ieles|3gar:ega|4obar:ueba|0er:n|1ar:á~2gas:tener|4gas:ponerse|7ientas:sentirse|1:r{dura,unta,e{parec,nac,v,cog}}|4huelas:oler|2es:amar|4ide:pedir|4ueba:probar|5igas:seguir|2á:estar|4ieles:helar|2:poner|4iegues:regar|2e:escribir|5uestes:costar|4iere:querer|5ientes:sentar|1as:ser|5yerres:errar|2vayas:ir|3ega:jugar|5iente:sentir|6uestres:mostrar|4ijas:regir",
-      "secondPlural": "1d:r{e{ec{d,aman,r,al,j},orr,evolv,ov,scog},a{g{esti,ne,pe,ve,a,r},t{,es,vis,cos,men,esi,xpor},r{o{m,g,ll,d},ti,pi,bor,a,su,nt,eb},z{e,i{ir,eal,vil,an},u,r,ha,ca,lan},iv,nev,ov,c{e,ivo,i{t,epl,apl,if{or,ur,c,s},ed,p,n,r},r,us,sa,u},pañ,bañ,nseñ,ap,d{fa,uar,u,ren,lvi},i{gu,c{go,e,anun,i},r,ud,op,iv},j,n{e,do,io,i{cam,rm,oc,e,t}},m{ir,asti,u,l,s},l{zc,r,he,ve,ga,ña,i,gu,vo,io},us,pres,is,e,ch{du,cu,e},u,y},i{nsegu,onsist,ed,ñad,eprim,produc,educ,edec}}|3zcáis:ecer{sagrad,apar,fr}|2gáis:detener,mponer,enir|2éis:preparar,yudar|3quéis:aticar|5urmáis:ormir|4igáis:ecir|2áis:ubir|5zcáis:cerse|4éis:arse|4vayáis:irse|4áis:irse{d,r}~1d:r|4áis:rse{e,ti}|5irváis:servir|2áis:r{e{lv,p,omet,em,d{ven,ten,con,r},re,r,ñ,tos,sol,deb},i{dmit,ist,mbat,m,d,br,uñ,pl}}|2yáis:uir{estr,l}|4epáis:aber|5quepáis:caber|3zcáis:cir,ecer,enacer|4itáis:retir|7irtáis:ertirse|5irtáis:onvertir|7urmáis:ormirse|4idáis:medir|1áis:ver|4ijáis:regir|3jáis:xigir,rgir,oger|4iráis:erir{g,u}|4iñáis:reñir|3áis:guir|4gáis:enerse|2gáis:ntener,aler|5igáis:eguir|2igáis:aer|3záis:cer{or,nven}|2éis:ar{,re,ele,nu,t{n{gu,e,ca,o},ci,si,vi,s,ra,por,p,vo},uj,iaj}|2uéis:gar|3quéis:car|5quéis:rcarse|4éis:callarse|3céis:zar|3os:rse{a{or,mbr,tr,g,c,ud,ad,ll,rl,i,t{i,us,r,an,len},am,lm,sm,oj,ñ,as,ech},ne}|4íos:irse{pent,l}~6ir:vayáis|5cerse:ezcáis{aqu,j}|6entir:intáis|3irse:áis{id,urr}|4ir:vengáis|4er:ongáis|5ecir:digáis|3ir:báis|3arse:éis{ter,egr,ebr,e,u,t,cost,ued,lvid,ein,icul,erm,em,duch,ach,j}|3r:ais|4eír:iais~1d:r{a{reserv,pas,d{,bor,agra,an},am,alent,gust},trae}|2gáis:oponer|3iais:reír|2áis:escribir|1ais:ser|2vayáis:ir|5intáis:sentir",
+      "second": "1:r,cuar,guar|4én:ener|4iere:erer|2ve:ir|2e:cir~4ice:ecir|5uerce:orcer|2ye:ír,uir|2e:ir{t,d,r,ñ,m,v,g,l,gu,b,n}|4ite:etir|5iente:entir|5iste:estir|5ierte:ertir|4uede:oder|5iende:ender{t,c,ef}|4ide:edir|5ierde:erder|4iere:erir|4uere:orir|4iñe:eñir|5uerme:ormir|5uelve:olver|5irve:ervir|5ierve:hervir|4ueve:over|4ige:egir|4uele:oler|5igue:eguir|3íe:eír|4íbe:ohibir|4e:haber|4iega:negar|4uega:ogar|5uelga:olgar|5uesta:ostar|5ienta:lentar|5uenta:contar|5ierta:ertar|4ieta:apretar|5ierra:errar|6uestra:ostrar|6uentra:ontrar|4üera:gorar|5iebra:uebrar|4ieza:pezar|5uerza:orzar|5ienza:enzar|4ueva:ovar|4ieva:nevar|4ueña:oñar|5uerda:cordar|5ienda:endar|3ía:iar{u,r,f,ac,nv}|5ierna:ernar|4uena:sonar|4uela:volar|5iensa:ensar|4úsa:husar|4iesa:esar{v,f}|3úa:uar|4ueba:probar|4ón:oner|4én:enir|3z:acer{h,f}|2é:ever|2:alir~0r:e{,et,ed,nd,arr,orr,añ,em,om,og,eg,al,ab,eb},a|1ir:e{uc,mit,sist,cid,ig{ir,fl,x}}|2ener:tén~2:tener,poner,venir|4huele:oler|4i:decir|2á:estar|4iela:helar|1:ver|4iega:regar|4iere:querer|5ienta:sentar|2é:ser|5yerra:errar|3ega:jugar",
+      "secondPlural": "~1d:r~~",
       "firstPlural": "~~~",
-      "third": "2a:er|2ga:ner,ler|4iera:erer|3ja:ger|4iegue:negar|5iente:lentar|5iebre:uebrar|2e:cuar|5ista:estir|5uerma:ormir|3zca:cir|4iga:ecir|2iga:ír|4ga:erse|5zca:cerse|4e:arse|7iente:entarse|7ueste:ostarse|5íe:riarse|5úe:uarse|4a:irse|7ienta:entirse|7ierta:ertirse~2a:ir|3zca:cer|2ya:uir|4epa:aber|5quepa:caber|4ita:etir|5ienta:entir|7ista:estirse|5ierta:ertir|4ueda:oder|5ienda:ender{t,c,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|7uerma:ormirse|4iña:eñir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|3a:guir|2ga:enir,alir|3ga:acer{h,f}|5iga:eguir|2iga:aer|1a:ver|3ja:gir|4ija:egir|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|6évase:everse|6uévase:overse|6ídase:idirse|7óndase:onderse|7úrrase:urrirse|6óngase:oponerse|6órese:orarse|6árese:ararse|6iéguese:egarse|6équese:ecarse|6óquese:ocarse|6íquese:icarse|7érquese:ercarse|5éese:earse|6údese:udarse|7uérdese:ordarse|6ídese:idarse|7íllese:illarse|7állese:hallarse|7óllese:ollarse|7úrlese:urlarse|7úntese:guntarse|7ántese:antarse|7iértese:ertarse|7áctese:actarse|7áchese:acharse|7échese:echarse|7ánsese:ansarse|6ásese:asarse|7éinese:einarse|6ámese:amarse|7érmese:ermarse|7álmese:almarse|6éjese:ejarse|4iese:esar{v,f}|5iense:ensar|4úse:husar|2ue:gar|4uegue:ogar|5uelgue:olgar|3que:car|4üere:gorar|5ierre:errar|6uestre:ostrar|6uentre:ontrar|7iebre:ebrarse|5ueste:ostar|5uente:contar|5ierte:ertar|4iete:apretar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|4ueve:ovar|4ieve:nevar|4ueñe:oñar|5uerde:cordar|5iende:endar|3íe:iar{u,r,f,ac,nv}|5ierne:ernar|4uene:sonar|4uele:volar|3úe:uar|4uebe:probar|3üe:guar~3cerse:ezca{aqu,j}|3cir:uzca|4ir:vaya|1er:a{p,et,ed,nd,rr,em,om,añ,e,s,eb}|1ir:a{mit,sist,cid,urr}|5entirse:pienta|5ertirse:ivierta|2er:ga{ten,on,val}|2erse:detenga|3ecir:diga|3ír:oiga|1r:sea|2gir:ija{ir,fl,x}|2ger:oja,eja|5oler:huela|1irse:lla|6irse:váyase|5egar:iegue|4gar:juegue|1arse:e{ter,egr,mbr,junt,eit,fad,ued,em,sm,call,icul}|5errar:yerre|5ostarse:acueste|5entar:iente|4elar:iele|2uarse:dúe|1ar:é~4ga:ponerse|7ienta:sentirse|4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|4iera:querer|5iente:sentar|1a:ser|5yerre:errar|2vaya:ir|4váyase:irse|3egue:jugar",
-      "thirdPlural": "2an:er|2gan:ner,ler|4ieran:erer|4uevan:over|3jan:ger|4ieguen:negar|5ienten:lentar|5ierten:ertar|2en:cuar|5uerman:ormir|3zcan:cir|4igan:ecir|2igan:ír|4gan:erse|5zcan:cerse|4an:rse{de,i}|4en:arse|7ienten:entarse|7uesten:ostarse|5quen:carse~2an:ir|3zcan:cer|6uevan:overse|5uelvan:olver|5irvan:ervir|5iervan:hervir|2yan:uir|4epan:aber|5quepan:caber|4itan:etir|5ientan:entir|5istan:estir|5iertan:ertir|4uedan:oder|5iendan:ender{t,c,ef}|4idan:edir|5ierdan:erder|4ieran:erir|4ueran:orir|7uerman:ormirse|4iñan:eñir|3an:guir|2gan:enir,alir|3gan:acer{h,f}|5igan:eguir|2igan:aer|1an:ver|3jan:gir|4ijan:egir|4uelan:oler|3ían:eír|4íban:ohibir|3zan:cer{r,n}|5uerzan:orcer|2en:ar|2uen:gar|6ieguen:egarse|4ueguen:ogar|5uelguen:olgar|3quen:car|5uesten:ostar|5uenten:contar|7ierten:ertarse|4ieten:apretar|5ierren:errar|6uestren:ostrar|6uentren:ontrar|5iebren:uebrar|4üeren:gorar|3cen:zar|4iecen:pezar|5uercen:orzar|5iencen:enzar|4ueven:ovar|4ieven:nevar|4ueñen:oñar|5uerden:cordar|5ienden:endar|3íen:iar{u,r,f,ac,nv}|5iernen:ernar|4uenen:sonar|4uelen:volar|5iensen:ensar|4úsen:husar|4iesen:esar{v,f}|3úen:uar|4ueben:probar|3üen:guar|6érense:erarse|6órense:orarse|8ístrense:istrarse|7égrense:egrarse|7iébrense:ebrarse|5éense:earse|6équense:ecarse|6údense:udarse|6édense:edarse|7uérdense:ordarse|6ádense:adarse|6ídense:idarse|7íllense:illarse|7úrlense:urlarse|5íense:riarse|7úntense:guntarse|7éitense:eitarse|7ústense:ustarse|7áctense:actarse|7ánsense:ansarse|6ásense:asarse|7éinense:einarse|6ójense:ojarse|7úchense:ucharse|7échense:echarse|5úense:uarse|6áñense:añarse|7álmense:almarse|7ásmense:asmarse|6ávense:avarse|7iéntanse:entirse|7ístanse:estirse|7iértanse:ertirse|6ézcanse:uecerse|6évanse:everse|7úrranse:urrirse~4cerse:jezcan|4cir:uzcan|5over:luevan|5ir:vayan|2er:an{p,et,ed,nd,rr,em,om,añ,e,s,eb}|2ir:an{mit,sist,urr}|2irse:cidan,llan|3er:gan{ten,on,val}|3erse:detengan|4ecir:digan|4ír:oigan|2r:sean|3gir:ijan{ir,fl,x}|3ger:jan{o,e}|6oler:huelan|6egar:rieguen|5gar:jueguen|4carse:erquen|6ostarse:acuesten|2arse:en{junt,mbr,uej,erm,em,lam,ll,icul,ach}|6entar:ienten|6errar:yerren|2ar:illen,én|5elar:ielen|7irse:váyanse~4gan:ponerse|4huelan:oler|2én:estar|4ielen:helar|4ieguen:regar|4ieran:querer|5ienten:sentar|1an:ser|5yerren:errar|2vayan:ir|4váyanse:irse|3eguen:jugar"
+      "third": "2a:er|2ga:ner,ler|4iera:erer|3ja:ger|2e:cuar|3zca:cir|4iga:ecir|2iga:ír~2a:ir|3zca:cer|2ya:uir|3ya:haber|4epa:aber|5quepa:caber|4ita:etir|5ienta:entir|5ista:estir|5ierta:ertir|4ueda:oder|5ienda:ender{t,c,ef}|4ida:edir|5ierda:erder|4iera:erir|4uera:orir|4iña:eñir|5uerma:ormir|5uelva:olver|5irva:ervir|5ierva:hervir|4ueva:over|3a:guir|2ga:enir,alir|3ga:acer{h,f}|5iga:eguir|2iga:aer|1a:ver|3ja:gir|4ija:egir|4uela:oler|3ía:eír|4íba:ohibir|3za:cer{r,n}|5uerza:orcer|2e:ar|2ue:gar|4iegue:negar|4uegue:ogar|5uelgue:olgar|3que:car|5ueste:ostar|5iente:lentar|5uente:contar|5ierte:ertar|4iete:apretar|5ierre:errar|6uestre:ostrar|6uentre:ontrar|4üere:gorar|5iebre:uebrar|3ce:zar|4iece:pezar|5uerce:orzar|5ience:enzar|4ueve:ovar|4ieve:nevar|4ueñe:oñar|5uerde:cordar|5iende:endar|3íe:iar{u,r,f,ac,nv}|5ierne:ernar|4uene:sonar|4uele:volar|5iense:ensar|4úse:husar|4iese:esar{v,f}|3úe:uar|4uebe:probar|3üe:guar~3cir:uzca|1er:a{p,et,ed,nd,rr,añ,em,om,e,s,eb}|1ir:a{mit,sist,cid,urr}|2er:ga{ten,on,val}|3ecir:diga|3ír:oiga|2gir:ija{ir,fl,x}|2ger:oja,eja~4huela:oler|2é:estar,dar|4iele:helar|4iegue:regar|4iera:querer|5iente:sentar|1a:ser|5yerre:errar|2vaya:ir|3egue:jugar",
+      "thirdPlural": "2an:er|2gan:ner,ler|4ieran:erer|3jan:ger|2en:cuar|3zcan:cir|4igan:ecir|2igan:ír~2an:ir|3zcan:cer|2yan:uir|3yan:haber|4epan:aber|5quepan:caber|4itan:etir|5ientan:entir|5istan:estir|5iertan:ertir|4uedan:oder|5iendan:ender{t,c,ef}|4idan:edir|5ierdan:erder|4ieran:erir|4ueran:orir|4iñan:eñir|5uerman:ormir|5uelvan:olver|5irvan:ervir|5iervan:hervir|4uevan:over|3an:guir|2gan:enir,alir|3gan:acer{h,f}|5igan:eguir|2igan:aer|1an:ver|3jan:gir|4ijan:egir|4uelan:oler|3ían:eír|4íban:ohibir|3zan:cer{r,n}|5uerzan:orcer|2en:ar|2uen:gar|4ieguen:negar|4ueguen:ogar|5uelguen:olgar|3quen:car|5uesten:ostar|5ienten:lentar|5uenten:contar|5ierten:ertar|4ieten:apretar|5ierren:errar|6uestren:ostrar|6uentren:ontrar|4üeren:gorar|5iebren:uebrar|3cen:zar|4iecen:pezar|5uercen:orzar|5iencen:enzar|4ueven:ovar|4ieven:nevar|4ueñen:oñar|5uerden:cordar|5ienden:endar|3íen:iar{u,r,f,ac,nv}|5iernen:ernar|4uenen:sonar|4uelen:volar|5iensen:ensar|4úsen:husar|4iesen:esar{v,f}|3úen:uar|4ueben:probar|3üen:guar~4cir:uzcan|2er:an{p,et,ed,nd,rr,añ,em,om,e,s,eb}|2ir:an{mit,sist,cid,urr}|3er:gan{ten,on,val}|4ecir:digan|4ír:oigan|3gir:ijan{ir,fl,x}|3ger:jan{o,e}~4huelan:oler|2én:estar|4ielen:helar|4ieguen:regar|4ieran:querer|5ienten:sentar|1an:ser|5yerren:errar|2vayan:ir|3eguen:jugar"
     },
     "gerunds": {
       "gerunds": "2yendo:oer|1ndo:ñer|1endo:ir|4ibiendo:ebir|3uyendo:üir|3iendo:eír~1ndo:r|2iendo:er|4iniendo:enir|5istiendo:estir|5irtiendo:ertir|4itiendo:etir|5intiendo:entir|4iciendo:ecir|1endo:ir{gu,qu,red}|5iguiendo:eguir|5indiendo:endir|4udiendo:poder|4idiendo:edir|4igiendo:egir|5urmiendo:ormir|5irviendo:ervir|4iriendo:erir|4uriendo:orir|5udriendo:odrir|2yendo:r{í,ui,ee,ae}|4iñendo:eñir|2endo:llir~4r:iendo{ib,ub,mb,un,fin,rn,t{,sis,xis,mi},uc,unc,arc,d{un,an,cin,u,a,ci,vi,si},g{i{ir,er,fl,x},n,ur,umer,u},l{sa,p,bo,u},im,um,iv,r{ur,qui{d,n},uf,b,t},as,p}|7ebir:ncibiendo|5er:endo{i{ert,et,er,rr,omp},roy}|5eír:riendo|6üir:guyendo~2yendo:ir"
     },
     "perfecto": {
-      "perfecto": "0ado:|2ido:er,over|3do:rse|4ido:erse|6uesto:onerse~1do:r,ndecir|2ía cepillado:pillar|2ído:eer,aer|4to:mper|4uesto:oner|2isto:ver|5uelto:olver|3to:ribir|3ito:freír|4uerto:orir|3ierto:brir|4echo:acer{f,h}|4icho:ecir~2rse:do{a{ec,uej,junt,eit,ct,prepar,ter,ued,mud,hall,nce,lam},penti,lli}|3:mitado|3er:ido{eb,ab,met,c,s,em,om,teg,og,d{ce,n,o,r},rr,ten,añ,ol,val}|2r:do{uci,urri,nreí}|3erse:vido{o,e}~2ido:querer|3do:sentirse|1do:reír"
+      "perfecto": "2ido:er|0ado:t~1do:r,ndecir|2ído:eer,aer|4to:mper|4uesto:oner|2isto:prever|5uelto:olver|3to:ribir|3ito:freír|4uerto:orir|3ierto:brir|4echo:acer{f,h}|4icho:ecir~3:mitado|3er:ido{eb,ab,met,c,s,em,om,teg,og,d{ce,n,o,r},rr,ten,ev,ov,añ,ol,val}|2r:do{uci,urri,nreí}~2ido:querer|1do:reír|2isto:ver"
     }
   };
 
@@ -9620,6 +11085,8 @@
     return convert(str, m$3.fromGerund)
   };
   const toGerund$1 = function (str) {
+    // 'acostarse' conjugates as 'acostar'
+    str = str.replace(/([aeií]r)se$/, '$1');
     return convert(str, m$3.toGerund)
   };
 
@@ -9635,6 +11102,8 @@
     return convert(str, m$2.fromPerfecto)
   };
   const toPerfecto$1 = function (str) {
+    // 'acostarse' conjugates as 'acostar'
+    str = str.replace(/([aeií]r)se$/, '$1');
     return convert(str, m$2.toPerfecto)
   };
 
@@ -9657,7 +11126,11 @@
 
   const { presentTense: presentTense$1, pastTense: pastTense$1, imperfectTense: imperfectTense$1, futureTense: futureTense$1, conditional: conditional$1, subjunctive: subjunctive$1, imperfectSubjunctive, imperative: imperative$1 } = model$1;
 
+  // the pronoun is not part of the conjugation - 'acostarse' conjugates as 'acostar'
+  const plain$1 = (str) => str.replace(/([aeií]r)se$/, '$1');
+
   const doEach = function (str, m) {
+    str = plain$1(str);
     return {
       first: convert(str, m.first),
       second: convert(str, m.second),
@@ -9688,8 +11161,33 @@
     }
   };
   const toConditional$1 = (str) => doEach(str, conditional$1);
+  // the short 'tú' commands, and the verbs built on them - 'pon', 'supón', 'ten', 'mantén', 'haz', 'sal', 'di', 'ven'
+  const shortCommand = /(p[oó]n|t[eé]n|v[eé]n|haz|sal|satisfaz)$/;
+  // .. a longer verb takes an accent, to keep its stress - 'convén', 'detén', 'compón' - but 'rehaz', 'sobresal'
+  const compounds = /^(.+)(venir|tener|poner|hacer|salir)$/;
+  const shortForms = { venir: 'vén', tener: 'tén', poner: 'pón', hacer: 'haz', salir: 'sal' };
+  const ownCommand = { ir: 've', ser: 'sé', haber: 'he', decir: 'di' };
+
   const toImperative$1 = (str) => {
     const obj = doEach(str, imperative$1);
+    str = plain$1(str);
+    // the model is only sure of the verbs it has seen - the rest follow from the other tenses:
+    // 'tú' is the third-person present - 'habla'
+    const compound = str.match(compounds);
+    if (ownCommand.hasOwnProperty(str)) {
+      obj.second = ownCommand[str];
+    } else if (compound) {
+      // 'intervenir' is 'intervén', as 'venir' is 'ven'
+      obj.second = compound[1] + shortForms[compound[2]];
+    } else if (!shortCommand.test(obj.second || '')) {
+      obj.second = toPresent$1(str).third || obj.second;
+    }
+    // 'usted' and 'ustedes' are the subjunctive - 'hable', 'hablen'
+    const subj = toSubjunctive$1(str);
+    obj.third = subj.third || obj.third;
+    obj.thirdPlural = subj.thirdPlural || obj.thirdPlural;
+    // 'vosotros' is the infinitive, with a 'd' - 'hablad'
+    obj.secondPlural = /r$/.test(str) ? str.replace(/r$/, 'd') : obj.secondPlural;
     // imperative has no first-person
     // because ...you can't tell yourself to do something.
     obj.first = '';
@@ -9835,7 +11333,7 @@
     return stripReflexive$2(str)
   };
 
-  const fromSubjunctive = (str, form) => {
+  const fromSubjunctive$1 = (str, form) => {
     const forms = {
       'FirstPerson': (s) => safe(s, subjunctRev.first, subjunctive.first),
       'SecondPerson': (s) => safe(s, subjunctRev.second, subjunctive.second),
@@ -9865,10 +11363,218 @@
     return str
   };
 
-  const pRev = reverse(model$1.nouns.plurals);
+  // rule-based noun inflection - spanish plurals are regular, but their written accents move around
 
-  const toPlural$1 = (str) => convert(str, model$1.nouns.plurals);
-  const toSingular$1 = (str) => convert(str, pRev);
+  // [singular, plural]
+  const pairs = [
+    // the stress moves over a syllable
+    ['carácter', 'caracteres'],
+    ['régimen', 'regímenes'],
+    ['espécimen', 'especímenes'],
+    // loanwords
+    ['club', 'clubes'],
+    ['film', 'filmes'],
+    ['álbum', 'álbumes'],
+    ['jersey', 'jerséis'],
+    ['espray', 'espráis'],
+    ['gay', 'gais'],
+    ['lord', 'lores'],
+    ['fan', 'fans'],
+    ['sándwich', 'sándwiches'],
+    ['hipérbaton', 'hipérbatos'],
+    // consonant + s
+    ['vals', 'valses'],
+    ['reloj', 'relojes'],
+    ['boj', 'bojes'],
+    ['carcaj', 'carcajes']
+  ];
+  const irregular$1 = { toPlural: {}, fromPlural: {} };
+  pairs.forEach((a) => {
+    irregular$1.toPlural[a[0]] = a[1];
+    irregular$1.fromPlural[a[1]] = a[0];
+  });
+
+  // stressed '-í' and '-ú' take '-es', but not these - 'menús', 'esquís'
+  const plainS = new Set(['menú', 'champú', 'tutú', 'vermú', 'interviú', 'ragú', 'canesú', 'esquí', 'popurrí', 'pirulí', 'gachí']);
+
+  const strip = { á: 'a', é: 'e', í: 'i', ó: 'o', ú: 'u' };
+  const mark = { a: 'á', e: 'é', i: 'í', o: 'ó', u: 'ú' };
+  const hasAccent = /[áéíóú]/;
+  const noAccent$1 = (str) => str.replace(/[áéíóú]/g, (c) => strip[c]);
+  const setChar = (str, i, c) => str.slice(0, i) + c + str.slice(i + 1);
+
+  // where the vowel of each syllable is - 'le|ón' is two, 'dios' is one
+  const nuclei = function (str) {
+    const out = [];
+    let weak = -1;
+    let found = false;
+    for (let i = 0; i <= str.length; i += 1) {
+      const c = str[i] || '';
+      if (/[aeoáéíóú]/.test(c)) {
+        out.push(i);
+        found = true;
+      } else if (/[iuü]/.test(c)) {
+        weak = i;
+      } else {
+        // a diphthong of weak vowels - 'ruin'
+        if (!found && weak !== -1) {
+          out.push(weak);
+        }
+        weak = -1;
+        found = false;
+      }
+    }
+    return out
+  };
+
+  // a singular word, by its stress - 'país', 'mes', 'dios' - but not 'lunes'
+  const isOxytone = function (str) {
+    const arr = nuclei(str);
+    return arr.length < 2 || hasAccent.test(str[arr[arr.length - 1]])
+  };
+
+  // move the written accent, before adding '-es' - 'canción' -> 'cancion', 'joven' -> 'jóven'
+  const toStem = function (str) {
+    const arr = nuclei(str);
+    const last = arr[arr.length - 1];
+    if (hasAccent.test(str[last])) {
+      // a hiatus keeps it - 'país' -> 'países'
+      if (/[aeo]h?[íú]$/.test(str.slice(0, last + 1))) {
+        return str
+      }
+      return setChar(str, last, strip[str[last]])
+    }
+    // 'examen' -> 'exámenes'
+    if (str.endsWith('n') && arr.length > 1 && !hasAccent.test(str)) {
+      const i = arr[arr.length - 2];
+      return setChar(str, i, mark[str[i]] || str[i])
+    }
+    return str
+  };
+
+  // .. and put it back, after removing '-es' - 'cancion' -> 'canción', 'jóven' -> 'joven'
+  const fromStem = function (str) {
+    const arr = nuclei(str);
+    const last = arr[arr.length - 1];
+    if (!/[ns]$/.test(str) || hasAccent.test(str[last])) {
+      return str
+    }
+    if (hasAccent.test(str)) {
+      return noAccent$1(str)
+    }
+    return arr.length > 1 ? setChar(str, last, mark[str[last]] || str[last]) : str
+  };
+
+  // singular nouns that end in an unstressed '-s'
+  const same = new Set(
+    ('vals,lunes,martes,miércoles,jueves,viernes,virus,campus,cactus,estatus,bonus,ómnibus,atlas,caries,iris,pelvis,brindis,tenis,' +
+      'gratis,bíceps,tríceps,paraguas,cumpleaños,lavaplatos,abrelatas,sacacorchos,rascacielos,paracaídas,parabrisas,sacapuntas,' +
+      'salvavidas,guardaespaldas,tocadiscos,portaaviones,pararrayos,lavavajillas,rompecabezas,saltamontes,ciempiés,traspiés').split(',')
+  );
+  // .. or in a stressed one - 'inglés', 'país', 'autobús' - but 'cafés', 'esquís', 'menús' are plurals
+  const stressed =
+    /([aeiou]nés|ñés|glés|galés|rancés|océs|gués|ndés|obés|vés|siamés|marqués|rtés|ontés|terés|trés|prés|grés|ayés|compás|[dm]emás|jamás|trás|quizás|país|anís|diós|[oei]bús|jesús)$/;
+
+  // 'crisis', 'tórax', 'lunes', 'mes' are not plurals
+  const isSingular = function (str) {
+    if (!str.endsWith('s') || same.has(str) || stressed.test(str) || /([aeiouáéíóúp]sis|[^f]itis)$/.test(str)) {
+      return true
+    }
+    // 'gas', 'dios', 'tos' - but 'pies'
+    return nuclei(str).length < 2 && /[aeiou]s$/.test(str) && !/[aeiou]es$/.test(str)
+  };
+
+  // is this a noun, or an adjective, in the given lexicon?
+  const isWord$1 = (str, lex) => Boolean(lex) && lex.hasOwnProperty(str) && /Noun|Adjective/.test(lex[str]);
+
+  // feminine nouns that begin with a stressed 'a' take the masculine article - 'el agua', 'las aguas'
+  const takesEl = (str) => /^(h?á.*a|ave|hambre)$/.test(str) || (/^h?a.*a$/.test(str) && nuclei(str).length === 2);
+
+  const { plurals } = model$1.nouns;
+  const pRev = reverse(plurals);
+
+  // irregulars -> invariables -> spelling rules -> model -> '-s'
+  const toPlural$1 = (str) => {
+    if (irregular$1.toPlural.hasOwnProperty(str)) {
+      return irregular$1.toPlural[str]
+    }
+    // 'casa' -> 'casas', 'café' -> 'cafés'
+    if (/[aeiouáéó]$/.test(str)) {
+      return str + 's'
+    }
+    // 'rubí' -> 'rubíes', 'menú' -> 'menús'
+    if (/[íú]$/.test(str)) {
+      return str + (plainS.has(str) ? 's' : 'es')
+    }
+    // 'luz' -> 'luces'
+    if (str.endsWith('z')) {
+      return str.slice(0, -1) + 'ces'
+    }
+    if (/[sx]$/.test(str)) {
+      // 'lunes', 'crisis', 'tórax', 'bíceps' never change - but 'mes' -> 'meses', 'inglés' -> 'ingleses'
+      return isOxytone(str) && !/[^aeiouáéíóú]s$/.test(str) ? toStem(str) + 'es' : str
+    }
+    // 'papel' -> 'papeles', 'canción' -> 'canciones', 'joven' -> 'jóvenes'
+    if (/[aeiouáéíóú]([lrndj]|ch)$/.test(str)) {
+      return toStem(str) + 'es'
+    }
+    // 'ferry' -> 'ferris'
+    if (/[^aeiouáéíóú]y$/.test(str)) {
+      return str.slice(0, -1) + 'is'
+    }
+    // a loanword - 'cómic' -> 'cómics', 'récord' -> 'récords' - or 'rey' -> 'reyes'
+    const res = convert(str, plurals);
+    if (res === str + 's' || res === str + 'es') {
+      return res
+    }
+    return str + (str.endsWith('y') ? 'es' : 's')
+  };
+
+  // does this '-es' plural have a singular in '-e'? - 'clases' -> 'clase', but 'meses' -> 'mes'
+  const isE = function (str, e, cons, lex) {
+    // 'canciones', 'ciudades', 'reyes', 'faxes'
+    if (/(iones|[dt]ades|tudes|[yx]es)$/.test(str)) {
+      return false
+    }
+    // is only one of them a word that we know?
+    if (isWord$1(e, lex) !== isWord$1(cons, lex)) {
+      return isWord$1(e, lex)
+    }
+    // has the model seen it? - 'cines', 'índices' - or 'luces', 'sándwiches'
+    const res = convert(str, pRev);
+    if (res === e) {
+      return true
+    }
+    if (noAccent$1(res) === noAccent$1(cons)) {
+      return false
+    }
+    // 'viajes', 'coches'
+    return /[jh]e$/.test(e)
+  };
+
+  // irregulars -> invariables -> spelling rules -> known words -> model -> consonant
+  // 'lex' is an optional lexicon, to look for the singular in
+  const fromPlural = (str, lex) => {
+    if (irregular$1.fromPlural.hasOwnProperty(str)) {
+      return irregular$1.fromPlural[str]
+    }
+    if (isSingular(str)) {
+      return str
+    }
+    const stem = str.slice(0, -2);
+    // 'rubíes' -> 'rubí'
+    if (/[íú]es$/.test(str)) {
+      return stem
+    }
+    // 'casas' -> 'casa', 'cafés' -> 'café', 'cómics' -> 'cómic' - and 'héroes', 'bosques', 'padres', 'jefes'
+    const e = str.slice(0, -1);
+    if (!str.endsWith('es') || !/([aeiouáéíóú][lrndsjyxc]|[cs]h)$/.test(stem)) {
+      return e
+    }
+    // 'luces' -> 'luz', 'canciones' -> 'canción', 'jóvenes' -> 'joven', 'árboles' -> 'árbol'
+    const cons = stem.endsWith('c') ? stem.slice(0, -1) + 'z' : fromStem(stem);
+    return isE(str, e, cons, lex) ? e : cons
+  };
 
   const all$1 = function (str) {
     const plur = toPlural$1(str);
@@ -9877,11 +11583,6 @@
     }
     return [str, plur]
   };
-  // console.log(toFemale("principesco") === "principesca")
-  // console.log(fromFemale("principesca") === "principesco")
-  // console.log(toPlural("principesco") === "principescos")
-  // console.log(toSingular("principescos") === "principesco")
-  // console.log(toSingular("sombras") === "sombra")
 
   const toMasculine = function (str) {
     const arr = [
@@ -9929,27 +11630,77 @@
     return str
   };
 
-  const { f: f$2, mp, fp } = model$1.adjectives;
+  // the model only knows adjectives with four forms - so the rules choose which ones those are
+  const fRev = reverse(model$1.adjectives.f);
 
-  const fRev = reverse(f$2);
-  const mpRev = reverse(mp);
-  const fpRev = reverse(fp);
+  // shortened forms - [female, plural]
+  const irregular = {
+    buen: ['buena', 'buenos'],
+    primer: ['primera', 'primeros'],
+    tercer: ['tercera', 'terceros']
+  };
+  // consonant endings that add an '-a' - 'trabajador', 'alemán', 'inglés', 'español'
+  const gendered = /(or|[óáí]n|és|^español|^andaluz)$/;
+  // .. but not these ones - 'mejor', 'superior', 'marrón', 'cortés'
+  const common = /(^(mejor|peor|mayor|menor)|[eu]rior|color|^marrón|afín|cortés)$/;
+  // '-a' adjectives that have no '-o' form - 'optimista', 'agrícola', 'belga'
+  const commonA = /^(persa|maya|celta|rosa|lila|malva|violeta)$|([ií]sta|ícola|icida|crata|polita|elita|ócrita|[ip]ota|belga|azteca|nómada|indígena|naranja)$/;
+  // .. but these ones do - 'lista', 'prevista'
+  const notCommon = /^(lista|mixta|(impre|pre|pro)?vista)$/;
 
-  const toFemale = (str) => convert(str, f$2);
-  const toPlural = (str) => convert(str, mp);
-  const toFemalePlural = (str) => convert(str, fp);
-  const fromFemale = (str) => convert(str, fRev);
-  const toSingular = (str) => convert(str, mpRev);
-  const fromFemalePlural = (str) => convert(str, fpRev);
+  // 'rojo' -> 'roja', 'inglés' -> 'inglesa', but 'grande' -> 'grande'
+  const toFemale = (str) => {
+    if (irregular.hasOwnProperty(str)) {
+      return irregular[str][0]
+    }
+    if (str.endsWith('o')) {
+      return str.slice(0, -1) + 'a'
+    }
+    if (gendered.test(str) && !common.test(str)) {
+      return str.slice(0, -2) + noAccent$1(str.slice(-2)) + 'a'
+    }
+    return str
+  };
+  // the same spelling rules as the nouns - 'feliz' -> 'felices', 'joven' -> 'jóvenes'
+  const toPlural = (str) => (irregular.hasOwnProperty(str) ? irregular[str][1] : toPlural$1(str));
+  const toFemalePlural = (str) => toPlural$1(toFemale(str));
+
+  // 'alemana' -> 'alemán', 'habladora' -> 'hablador'
+  const toConsonant = function (str) {
+    const stem = str.slice(0, -1);
+    if (/([aoi]n|es)$/.test(stem)) {
+      return stem.slice(0, -2) + mark[stem.slice(-2, -1)] + stem.slice(-1)
+    }
+    return stem
+  };
+
+  // 'roja' -> 'rojo', 'inglesa' -> 'inglés', but 'optimista' -> 'optimista'
+  // 'lex' is an optional lexicon, to look for the adjective in
+  const fromFemale = (str, lex) => {
+    if (!str.endsWith('a')) {
+      return str
+    }
+    const o = str.slice(0, -1) + 'o';
+    const cons = toConsonant(str);
+    if (isWord$1(o, lex)) {
+      return o
+    }
+    // 'habladora' -> 'hablador'
+    if (isWord$1(cons, lex) || /([aei]d|[ts])ora$/.test(str)) {
+      return cons
+    }
+    if (commonA.test(str) && !notCommon.test(str)) {
+      return str
+    }
+    // 'alemana' -> 'alemán', but 'cubana' -> 'cubano' - the model has seen these
+    return convert(str, fRev) === cons && gendered.test(cons) ? cons : o
+  };
+  const toSingular = (str, lex) => fromPlural(str, lex);
+  const fromFemalePlural = (str, lex) => (str.endsWith('as') ? fromFemale(str.slice(0, -1), lex) : fromPlural(str, lex));
 
   const all = function (str) {
-    let arr = [str];
-    arr.push(toFemale(str));
-    arr.push(toPlural(str));
-    arr.push(toFemalePlural(str));
-    arr = arr.filter(s => s);
-    arr = new Set(arr);
-    return Array.from(arr)
+    const arr = [str, toFemale(str), toPlural(str), toFemalePlural(str)];
+    return Array.from(new Set(arr))
   };
 
   var adjective = {
@@ -9959,12 +11710,125 @@
     toFemalePlural,
     fromFemale,
     toSingular,
-    fromFemalePlural,
+    fromFemalePlural
   };
-  // console.log(toFemale("principesco") === "principesca")
-  // console.log(fromFemale("principesca") === "principesco")
-  // console.log(toPlural("principesco") === "principescos")
-  // console.log(toSingular("principescos") === "principesco")
+
+  // find a conjugated verb in the conjugation table of its infinitive.
+  //
+  // the reverse-models (fromPresent, fromPast..) each guess at an infinitive,
+  // and they need to be told the tense + person, which we often do not know.
+  // so try them all, and only keep an infinitive that conjugates back into our word.
+  //
+  // (this file is the same in each of the *-compromise libraries - the list of tenses is not)
+
+  const persons$4 = ['first', 'second', 'third', 'firstPlural', 'secondPlural', 'thirdPlural'];
+
+  // tenses is a list of { name, to(infinitive), from(word, person) }
+  // opts.extra(word) may give more infinitives to try
+  const makeLookup = function (tenses, opts = {}) {
+    // what an infinitive looks like - 'hablar', 'parlare', 'sprechen'
+    const shape = opts.shape || /./;
+    const pick = (only) => (only ? tenses.filter((o) => only.includes(o.name)) : tenses);
+
+    // every form of this verb, by tense, and then person
+    const table = function (inf, only) {
+      const res = {};
+      pick(only).forEach((o) => {
+        res[o.name] = o.to(inf) || {};
+      });
+      return res
+    };
+
+    // where is this word, in the conjugations of this infinitive?
+    const findHits = function (str, inf, only) {
+      const forms = table(inf, only);
+      const hits = [];
+      Object.keys(forms).forEach((tense) => {
+        persons$4.forEach((person) => {
+          if (forms[tense][person] === str) {
+            hits.push({ tense, person });
+          }
+        });
+      });
+      return hits
+    };
+
+    // every infinitive that has this word as one of its forms
+    const candidates = function (str, only) {
+      // the word itself may be one - 'wir gehen'
+      let roots = shape.test(str) ? [str] : [];
+      // any irregular verbs, that the models do not reverse
+      if (opts.extra) {
+        roots = roots.concat(opts.extra(str) || []);
+      }
+      pick(only).forEach((o) => {
+        persons$4.forEach((person) => {
+          // 'rad fahren' -> 'fahren'
+          const inf = (o.from(str, person) || '').split(' ').pop();
+          if (inf && inf !== str && shape.test(inf)) {
+            roots.push(inf);
+          }
+        });
+      });
+      roots = roots.filter((s, i) => roots.indexOf(s) === i);
+      const found = [];
+      roots.forEach((root) => {
+        const hits = findHits(str, root, only);
+        if (hits.length > 0) {
+          found.push({ root, hits });
+        }
+      });
+      return found
+    };
+
+    // the best of them - or null
+    // - isVerb(infinitive) says if this is a verb that we know. these are preferred.
+    // - known: only accept a verb that we know
+    // - tenses: only look in these tenses
+    const lookup = function (str, options = {}) {
+      const isVerb = options.isVerb || (() => false);
+      let found = candidates(str, options.tenses);
+      found = found.map((o, i) => ({ o, i, known: isVerb(o.root) }));
+      if (options.known) {
+        found = found.filter((a) => a.known);
+      }
+      // prefer a real verb - 'pude' is 'poder', not 'pudir'
+      found.sort((a, b) => {
+        const diff = Number(b.known) - Number(a.known);
+        if (diff !== 0) {
+          return diff
+        }
+        // then the shortest - 'sagte' is 'sagen', not 'sagten'
+        return a.o.root.length - b.o.root.length || a.i - b.i
+      });
+      return found.length > 0 ? found[0].o : null
+    };
+
+    return { table, findHits, candidates, lookup }
+  };
+
+  // the reverse-models take a tag for the person
+  const tags$1 = {
+    first: 'FirstPerson',
+    second: 'SecondPerson',
+    third: 'ThirdPerson',
+    firstPlural: 'FirstPersonPlural',
+    secondPlural: 'SecondPersonPlural',
+    thirdPlural: 'ThirdPersonPlural',
+  };
+  // the models learned some verbs in their reflexive form - 'llovió' -> 'lloverse'
+  const wrap = (fn) => (str, person) => (fn(str, tags$1[person]) || '').replace(/([aeií]r)se$/, '$1');
+
+  // the indicative tenses
+  const tenses$3 = [
+    { name: 'present', to: toPresent$1, from: wrap(fromPresent) },
+    { name: 'past', to: toPast$1, from: wrap(fromPast) },
+    { name: 'imperfect', to: toImperfect$1, from: wrap(fromImperfect) },
+    { name: 'future', to: toFuture$1, from: wrap(fromFuture) },
+    { name: 'conditional', to: toConditional$1, from: wrap(fromConditional) },
+  ];
+
+  const { table, findHits, candidates, lookup } = makeLookup(tenses$3, { shape: /[aeií]r$/ });
 
   var methods$1 = {
     verb: {
@@ -9974,7 +11838,7 @@
       fromImperfect,
       fromFuture,
       fromConditional,
-      fromSubjunctive,
+      fromSubjunctive: fromSubjunctive$1,
       fromImperative,
       toPresent: toPresent$1,
       toPast: toPast$1,
@@ -9990,12 +11854,18 @@
       toPerfecto: toPerfecto$1,
       toReflexive: toReflexive$1,
       stripReflexive: stripReflexive$3,
+      table,
+      findHits,
+      candidates,
+      lookup,
       all: all$2
     },
     noun: {
       toPlural: toPlural$1,
-      toSingular: toSingular$1,
+      fromPlural,
+      toSingular: fromPlural,
       toMasculine,
+      takesEl,
       all: all$1
     },
     adjective
@@ -10027,7 +11897,9 @@
     'cuánta': 'QuestionWord',
     'cuántos': 'QuestionWord',
     'cuántas': 'QuestionWord',
-    'por qué': 'QuestionWord',
+    // ('por qué' is a preposition and 'qué' - there is no entry for the pair)
+    'adónde': 'QuestionWord',
+    'a dónde': 'QuestionWord',
 
     lo: 'Pronoun',
     algo: 'Pronoun',
@@ -10097,6 +11969,7 @@
     toReflexive
   } = methods$1.verb;
   const lexicon$1 = {};
+  const infinitives = [];
 
   const tagMap = {
     first: 'FirstPerson',
@@ -10176,26 +12049,20 @@
         // add reflexive infinitive forms
         obj = toReflexive(w);
         addWords(obj, 'Reflexive', lexicon$1);
-        // add imperative
-        obj = toImperative(w);
-        addWords(obj, 'Imperative', lexicon$1);
-        // add reflexive for some imperative forms
-        obj = toImperativeReflexive(obj);
-        addWords(obj, 'Reflexive', lexicon$1);
-        // add toSubjunctive
-        obj = toSubjunctive(w);
-        addWords(obj, 'Subjunctive', lexicon$1);
-        // imperfect subjunctive - 'si pudiera', 'si pudiese'
-        obj = toImperfectSubjunctive(w);
-        addWords(obj, 'Subjunctive', lexicon$1);
-        obj = toImperfectSubjunctiveSe(w);
-        addWords(obj, 'Subjunctive', lexicon$1);
+        // the moods come after every verb has its tenses
+        infinitives.push(w);
       }
       if (tag === 'Adjective') {
-        const f = methods$1.adjective.toFemale(w);
-        lexicon$1[f] = lexicon$1[f] || ['Adjective', 'FemaleAdjective', 'SingularAdjective'];
-        const fs = methods$1.adjective.toFemalePlural(w);
-        lexicon$1[fs] = lexicon$1[fs] || ['Adjective', 'FemaleAdjective', 'PluralAdjective'];
+        const { toFemale, toPlural, toFemalePlural } = methods$1.adjective;
+        const f = toFemale(w);
+        // 'rojos' - or 'grandes', for both genders
+        const p = toPlural(w);
+        lexicon$1[p] = lexicon$1[p] || ['Adjective', 'PluralAdjective'];
+        if (f !== w) {
+          lexicon$1[f] = lexicon$1[f] || ['Adjective', 'FemaleAdjective', 'SingularAdjective'];
+          const fs = toFemalePlural(w);
+          lexicon$1[fs] = lexicon$1[fs] || ['Adjective', 'FemaleAdjective', 'PluralAdjective'];
+        }
       }
       if (tag === 'Cardinal') {
         lexicon$1[w] = ['Cardinal', 'TextValue'];
@@ -10206,8 +12073,34 @@
     });
   });
 
+  // a tense wins over a mood - 'sienten' is the present of 'sentir', before it is a command of 'sentar'
+  infinitives.forEach((w) => {
+    // add imperative
+    let obj = toImperative(w);
+    addWords(obj, 'Imperative', lexicon$1);
+    // add reflexive for some imperative forms
+    obj = toImperativeReflexive(obj);
+    addWords(obj, 'Reflexive', lexicon$1);
+    // add toSubjunctive
+    obj = toSubjunctive(w);
+    addWords(obj, 'Subjunctive', lexicon$1);
+    // imperfect subjunctive - 'si pudiera', 'si pudiese'
+    obj = toImperfectSubjunctive(w);
+    addWords(obj, 'Subjunctive', lexicon$1);
+    obj = toImperfectSubjunctiveSe(w);
+    addWords(obj, 'Subjunctive', lexicon$1);
+  });
+
   // hand-curated entries always win
   Object.assign(lexicon$1, lex);
+  // console.log(lexicon['ganado'])
+
+  // names of people and places, shared by every language - our own words win
+  Object.keys(properNouns).forEach(tag => {
+    Object.keys(unpack(properNouns[tag])).forEach(w => {
+      lexicon$1[w] = lexicon$1[w] || tag;
+    });
+  });
 
   const verbForm = function (term) {
     const want = [
@@ -10229,8 +12122,94 @@
     return str
   };
 
+  const persons$3 = {
+    FirstPerson: 'first',
+    SecondPerson: 'second',
+    ThirdPerson: 'third',
+    FirstPersonPlural: 'firstPlural',
+    SecondPersonPlural: 'secondPlural',
+    ThirdPersonPlural: 'thirdPlural',
+  };
+
+  // 'haber' is our auxiliary verb - the tagger gives it no tense
+  let haber = null;
+  const isHaber$1 = function (str, verb) {
+    if (haber === null) {
+      haber = new Set(verb.all('haber'));
+      haber.add('hay');
+    }
+    return haber.has(str)
+  };
+
+  // the subjunctive is often person-ambiguous ('hable' is 1st or 3rd)
+  // so try each person, and keep an infinitive that conjugates back to our word
+  const fromSubjunctive = function (str, form, verb) {
+    const order = [form].concat(Object.keys(persons$3)).filter((s) => s);
+    for (let i = 0; i < order.length; i += 1) {
+      const inf = verb.fromSubjunctive(str, order[i]);
+      if (inf && inf !== str && verb.toSubjunctive(inf)[persons$3[order[i]]] === str) {
+        return inf
+      }
+    }
+    return verb.fromPresent(str, form)
+  };
+
+  // most-specific first - an #Imperfect is also a #PastTense
+  const tenses$2 = [
+    ['Imperfect', 'fromImperfect'],
+    ['PresentTense', 'fromPresent'],
+    ['PastTense', 'fromPast'],
+    ['FutureTense', 'fromFuture'],
+    ['Conditional', 'fromConditional'],
+  ];
+
+  // the tagger's tense + person are often a guess, and so is the infinitive we get from them.
+  // if it does not conjugate back into our word, look for a known verb that does
+  const checkRoot = function (str, guess, world) {
+    const verb = world.methods.two.transform.verb;
+    // the models learned some verbs in their reflexive form - 'llovió' -> 'lloverse'
+    guess = (guess || '').replace(/([aeií]r)se$/, '$1');
+    const lexicon = world.model.one.lexicon;
+    const isVerb = (inf) => lexicon.hasOwnProperty(inf) && [].concat(lexicon[inf]).includes('Infinitive');
+    const isOk = Boolean(guess) && guess !== str && verb.findHits(str, guess).length > 0;
+    if (isOk && isVerb(guess)) {
+      return guess
+    }
+    // a verb that we know beats one that we do not - 'queremos' is 'querer', not the future of 'quer'
+    const found = verb.lookup(str, { isVerb, known: true });
+    return found ? found.root : guess
+  };
+
+  // the infinitive of a command with pronouns attached - the tagger has left its stem in 'machine'
+  // 'levántate' is 'levanta' + 'te', and 'siéntese' is 'siente' + 'se'
+  const fromCommand = function (term, world, word) {
+    const verb = world.methods.two.transform.verb;
+    const lexicon = world.model.one.lexicon;
+    const isVerb = (inf) => lexicon.hasOwnProperty(inf) && [].concat(lexicon[inf]).includes('Infinitive');
+    const stem = word || term.machine;
+    // the 'tú' command is the present-tense - 'levanta'
+    const present = verb.candidates(stem, ['present']).filter((o) => isVerb(o.root) && o.hits.some((h) => h.person === 'third' || h.person === 'firstPlural'));
+    // the 'usted' command is the subjunctive - 'levante'
+    let formal = null;
+    // .. and so is every negative one - 'no hables', 'no habléis'
+    const tags = ['ThirdPerson', 'ThirdPersonPlural', 'SecondPerson', 'SecondPersonPlural', 'FirstPersonPlural'];
+    for (let i = 0; i < tags.length && !formal; i += 1) {
+      const inf = (verb.fromSubjunctive(stem, tags[i]) || '').replace(/([aeií]r)se$/, '$1');
+      if (inf && isVerb(inf) && verb.toSubjunctive(inf)[persons$3[tags[i]]] === stem) {
+        formal = inf;
+      }
+    }
+    // '-se' is only for 'usted' - 'siéntese' is 'sentar', but 'siéntete' is 'sentir'
+    const isFormal = word ? present.length === 0 : /se$/.test(term.normal);
+    const informal = present.length > 0 ? present[0].root : null;
+    return isFormal ? formal || informal : informal || formal
+  };
+
+  const sitWords = new Set(['en', 'a', 'al', 'junto', 'aquí', 'allí', 'ahí', 'cerca', 'delante', 'detrás']);
+
   const root = function (view) {
     const { verb, noun, adjective } = view.world.methods.two.transform;
+    const lexicon = view.world.model.one.lexicon;
     view.docs.forEach((terms) => {
       terms.forEach((term) => {
         // 'machine' may hold a clitic-stripped stem - 'dámelo' → 'da'
@@ -10247,33 +12226,44 @@
             term.root = stripReflexive$1(str);
             return
           }
+          if (isHaber$1(str, verb)) {
+            term.root = 'haber';
+            return
+          }
           const form = verbForm(term);
-          if (term.tags.has('Gerund')) {
+          // 'levántate', 'siéntese' - a command, with its pronouns attached
+          const imp = term.machine && term.tags.has('Imperative') ? fromCommand(term, view.world) : null;
+          if (imp) {
+            term.root = imp;
+          } else if (term.tags.has('Subjunctive')) {
+            term.root = fromSubjunctive(str, form, verb);
+          } else if (term.tags.has('Gerund')) {
             term.root = verb.fromGerund(str, form);
           } else if (term.tags.has('Perfecto')) {
             term.root = verb.fromPerfecto(str, form);
-          } else if (term.tags.has('Imperfect')) {
-            term.root = verb.fromImperfect(str, form);
-          } else if (term.tags.has('PresentTense')) {
-            term.root = verb.fromPresent(str, form);
-          } else if (term.tags.has('PastTense')) {
-            term.root = verb.fromPast(str, form);
-          } else if (term.tags.has('FutureTense')) {
-            term.root = verb.fromFuture(str, form);
-          } else if (term.tags.has('Conditional')) {
-            term.root = verb.fromConditional(str, form);
-          } else if (term.tags.has('Imperative')) {
-            term.root = verb.fromImperative(str, form);
           } else {
-            // guess!
-            term.root = verb.fromPresent(str, form);
+            // an indicative tense - 'hablo', 'habló', 'hablaba', 'hablará', 'hablaría'
+            const from = tenses$2.find((o) => term.tags.has(o[0]));
+            if (!from && term.tags.has('Imperative')) {
+              // 'no hables' is a subjunctive, and 'habla' a present-tense
+              term.root = fromCommand(term, view.world, str) || verb.fromImperative(str, form);
+            } else {
+              // .. or a guess
+              term.root = checkRoot(str, verb[(from || tenses$2[1])[1]](str, form), view.world);
+            }
           }
+        }
+
+        // 'me siento mal' is 'sentir', but 'me siento en la silla' is 'sentar'
+        if (term.tags.has('Verb') && term.normal === 'siento') {
+          const next = terms[terms.indexOf(term) + 1];
+          term.root = next && sitWords.has(next.normal) ? 'sentar' : 'sentir';
         }
 
         // nouns -> singular masculine form
         if (term.tags.has('Noun')) {
           if (term.tags.has('Plural')) {
-            str = noun.toSingular(str);
+            str = noun.toSingular(str, lexicon);
           }
           if (term.tags.has('FemaleNoun')) ;
           term.root = str;
@@ -10283,13 +12273,13 @@
         if (term.tags.has('Adjective')) {
           if (term.tags.has('PluralAdjective')) {
             if (term.tags.has('FemaleAdjective')) {
-              str = adjective.fromFemalePlural(str);
+              str = adjective.fromFemalePlural(str, lexicon);
             } else {
-              str = adjective.toSingular(str);
+              str = adjective.toSingular(str, lexicon);
             }
           }
           if (term.tags.has('FemaleAdjective')) {
-            str = adjective.fromFemale(str);
+            str = adjective.fromFemale(str, lexicon);
           }
           term.root = str;
         }
@@ -10369,11 +12359,29 @@
     { word: 'del', out: ['de', 'el'] },
   ];
 
+  // words that end in a period, but don't end a sentence - 'Dr.'
+  // (these replace the english abbreviations, which collide with real words here)
+  const toObj = str => Object.fromEntries(str.trim().split(/\s+/).map(w => [w, true]));
+
+  var abbreviations = toObj(`
+  sr sra srta sres sras dr dra drs dras dña ud uds vd vds
+  lic licda ing arq prof profa gral cnel tte cap pdte excmo excma ilmo ilma mons sto sta fr
+  av avda cía hnos depto dpto atte vs univ ed eds
+  pág págs núm art vol fig tab apdo ej p.ej tel tfno teléf aprox máx mín doc etc
+  ee uu ee.uu
+  kg km cm mm ml min
+  lun mié jue vie sáb
+  ene feb abr jun jul ago sept oct nov dic
+`);
+
   var tokenizer = {
     mutate: (world) => {
       world.model.one.unicode = unicode;
 
       world.model.one.contractions = contractions;
+
+      // our own abbreviations, for the sentence-parser
+      world.model.one.abbreviations = { ...abbreviations };
 
       // 'que' -> 'quebec'
       delete world.model.one.lexicon.que;
@@ -10584,21 +12592,21 @@
   // indirect-object clitics can stack before a direct-object one - 'me lo'
   const indirect = ['me', 'te', 'se', 'nos', 'os', 'le', 'les'];
   const direct = ['lo', 'los', 'la', 'las', 'le', 'les'];
-  let endings = [];
+  let endings$1 = [];
   indirect.forEach(a => {
     direct.forEach(b => {
-      endings.push(a + b);
+      endings$1.push(a + b);
     });
   });
-  endings = endings.concat(indirect, direct);
+  endings$1 = endings$1.concat(indirect, direct);
   // longest-first, so 'melo' is tried before 'lo'
-  endings.sort((a, b) => b.length - a.length);
+  endings$1.sort((a, b) => b.length - a.length);
 
   const accents = { 'á': 'a', 'é': 'e', 'í': 'i', 'ó': 'o', 'ú': 'u' };
   const deAccent = (str) => str.replace(/[áéíóú]/g, (c) => accents[c]);
 
   const isGerund = /(ando|iendo|yendo)$/;
-  const isInfinitive = /(ar|er|ir)$/;
+  const isInfinitive$5 = /(ar|er|ir)$/;
 
   const verbish = ['Imperative', 'PresentTense', 'Infinitive', 'Verb', 'Copula', 'Subjunctive'];
   const isVerb = function (entry) {
@@ -10617,7 +12625,7 @@
     }
     // 'quemarme', 'mezclarlo' - verify against the lexicon,
     // or accept a long-enough infinitive shape ('bloguearlo')
-    if (isInfinitive.test(plain)) {
+    if (isInfinitive$5.test(plain)) {
       if (isVerb(lexicon[plain]) || plain.length >= 5) {
         return { tags: ['Infinitive'], stem: plain }
       }
@@ -10642,8 +12650,8 @@
       return null
     }
     const str = term.machine || term.normal;
-    for (let k = 0; k < endings.length; k += 1) {
-      const e = endings[k];
+    for (let k = 0; k < endings$1.length; k += 1) {
+      const e = endings$1[k];
       if (str.length - e.length >= 2 && str.endsWith(e)) {
         const stem = str.slice(0, str.length - e.length);
         const found = tryStem(stem, e, lexicon);
@@ -10839,7 +12847,7 @@
     return 0
   });
 
-  const forms = [
+  const forms$1 = [
     'FirstPerson',
     'SecondPerson',
     'ThirdPerson',
@@ -10881,7 +12889,7 @@
         return
       }
       // do we already have both?
-      if (forms.filter(tag => term.tags.has(tag)).length >= 2) {
+      if (forms$1.filter(tag => term.tags.has(tag)).length >= 2) {
         return
       }
       let str = term.machine || term.normal;
@@ -11086,6 +13094,454 @@
     }
   };
 
+  // 'yo como' - 'como' is usually a conjunction, 'vivo' an adjective, 'trabajo' a noun
+  // but 'yo' and 'tú' are only ever the subject of a verb,
+  // so a first-person form of a known verb, after 'yo', is that verb.
+  const subjects$2 = {
+    yo: ['FirstPerson', 'first'],
+    tú: ['SecondPerson', 'second'],
+  };
+
+  // words that sit between a subject and its verb - 'yo no lo como'
+  const fillers$2 = new Set([
+    'no', 'nunca', 'ya', 'también', 'tampoco', 'siempre', 'casi', 'solo', 'sólo',
+    'me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os',
+  ]);
+
+  const tenses$1 = { present: 'PresentTense', past: 'PastTense', imperfect: 'Imperfect', future: 'FutureTense' };
+
+  const isInfinitive$4 = function (str, lexicon) {
+    if (!lexicon.hasOwnProperty(str)) {
+      return false
+    }
+    const tags = lexicon[str];
+    return tags === 'Infinitive' || (Array.isArray(tags) && tags.includes('Infinitive'))
+  };
+
+  const subjectVerb = function (terms, i, world) {
+    const found = subjects$2[terms[i].normal];
+    if (!found) {
+      return
+    }
+    let n = i + 1;
+    while (terms[n] && fillers$2.has(terms[n].normal)) {
+      n += 1;
+    }
+    const term = terms[n];
+    if (!term || term.tags.has('Verb')) {
+      return
+    }
+    const [tag, form] = found;
+    const verb = world.methods.two.transform.verb;
+    const lexicon = world.model.one.lexicon;
+    // it has to be a known verb, that conjugates back to this word
+    const res = verb.lookup(term.normal, { isVerb: (inf) => isInfinitive$4(inf, lexicon), known: true, tenses: Object.keys(tenses$1) });
+    const hit = res ? res.hits.find((o) => o.person === form) : null;
+    if (hit) {
+      world.methods.one.setTag([term], ['Verb', tenses$1[hit.tense], tag], world, false, '3-subject-verb');
+    }
+  };
+
+  // 'quiero que vengas' - 'vengas' is the subjunctive of 'venir', but also the present-tense of 'vengar'
+  // after a verb of wanting, hoping or doubting, '.. que' takes the subjunctive.
+  const triggers = [
+    'querer', 'esperar', 'desear', 'necesitar', 'pedir', 'preferir', 'dudar', 'temer', 'sugerir', 'recomendar',
+    'exigir', 'permitir', 'prohibir', 'rogar', 'mandar', 'ordenar', 'aconsejar', 'insistir', 'gustar', 'importar',
+    'molestar', 'alegrar',
+  ];
+  // 'para que sepas', 'ojalá que llueva'
+  const before$2 = new Set(['para', 'sin', 'ojalá', 'aunque']);
+  // 'es importante que estudies'
+  const impersonal = new Set(['importante', 'necesario', 'posible', 'imposible', 'mejor', 'probable', 'bueno', 'malo']);
+
+  // words that sit between 'que' and its verb - 'que ella no lo haga'
+  const fillers$1 = new Set([
+    'yo', 'tú', 'él', 'ella', 'usted', 'nosotros', 'nosotras', 'vosotros', 'vosotras', 'ellos', 'ellas', 'ustedes',
+    'no', 'nunca', 'ya', 'también', 'me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os',
+  ]);
+
+  const persons$2 = [
+    ['ThirdPerson', 'third'],
+    ['FirstPerson', 'first'],
+    ['SecondPerson', 'second'],
+    ['FirstPersonPlural', 'firstPlural'],
+    ['SecondPersonPlural', 'secondPlural'],
+    ['ThirdPersonPlural', 'thirdPlural'],
+  ];
+
+  const isInfinitive$3 = function (str, lexicon) {
+    if (!lexicon.hasOwnProperty(str)) {
+      return false
+    }
+    const tags = lexicon[str];
+    return tags === 'Infinitive' || (Array.isArray(tags) && tags.includes('Infinitive'))
+  };
+
+  // every conjugation of our trigger verbs
+  let forms = null;
+  const isTrigger = function (str, verb) {
+    if (forms === null) {
+      forms = new Set();
+      triggers.forEach((inf) => verb.all(inf).forEach((w) => forms.add(w)));
+    }
+    return forms.has(str)
+  };
+
+  // does this 'que' follow something that wants a subjunctive?
+  const hasTrigger = function (terms, i, verb) {
+    const prev = terms[i - 1];
+    if (!prev) {
+      return false
+    }
+    if (before$2.has(prev.normal) || impersonal.has(prev.normal)) {
+      return true
+    }
+    // 'quiero que', 'te pido a ti que'
+    for (let k = i - 1; k >= 0 && k >= i - 4; k -= 1) {
+      if (isTrigger(terms[k].normal, verb)) {
+        return true
+      }
+    }
+    return false
+  };
+
+  const checkSubjunctive = function (terms, i, world) {
+    if (terms[i].normal !== 'que') {
+      return
+    }
+    let n = i + 1;
+    while (terms[n] && fillers$1.has(terms[n].normal)) {
+      n += 1;
+    }
+    const term = terms[n];
+    if (!term || !term.tags.has('Verb') || term.tags.has('Subjunctive') || term.tags.has('Infinitive')) {
+      return
+    }
+    const verb = world.methods.two.transform.verb;
+    if (!hasTrigger(terms, i, verb)) {
+      return
+    }
+    const lexicon = world.model.one.lexicon;
+    const str = term.normal;
+    // prefer the person it already has
+    const order = persons$2.filter((a) => term.tags.has(a[0])).concat(persons$2.filter((a) => !term.tags.has(a[0])));
+    for (let k = 0; k < order.length; k += 1) {
+      const [tag, form] = order[k];
+      const inf = verb.fromSubjunctive(str, tag);
+      if (inf && inf !== str && isInfinitive$3(inf, lexicon) && verb.toSubjunctive(inf)[form] === str) {
+        const { setTag, unTag } = world.methods.one;
+        const old = ['PresentTense', 'Imperative'].concat(persons$2.map((a) => a[0]));
+        old.forEach((t) => unTag([term], t, world.model.one.tagSet));
+        setTag([term], ['Verb', 'Subjunctive', tag], world, false, '3-que-subjunctive');
+        return
+      }
+    }
+  };
+
+  // 'como' is nearly always a conjunction - 'tan alto como su padre', 'como siempre'
+  // but it is also 'I eat' - 'como pan', 'no como carne', 'como y bebo'
+  // a comparison needs a clause to hang from, so when 'como' leads a sentence that has
+  // no other verb, it is the verb.
+
+  // words that may come before the verb - 'hoy no lo como'
+  const before$1 = new Set([
+    'no', 'nunca', 'ya', 'también', 'tampoco', 'siempre', 'casi', 'solo', 'sólo', 'hoy', 'ahora', 'aquí',
+    'normalmente', 'generalmente', 'mañana', 'luego', 'después', 'entonces', 'y', 'pero',
+    'me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os',
+  ]);
+  // 'como siempre', 'como tú', 'como si nada', 'como resultado'
+  const notAfter = new Set([
+    'siempre', 'nunca', 'antes', 'si', 'que', 'yo', 'tú', 'él', 'ella', 'usted', 'nosotros', 'nosotras', 'vosotros',
+    'ellos', 'ellas', 'ustedes', 'mucho', 'máximo', 'mínimo', 'resultado', 'consecuencia', 'ejemplo', 'respuesta',
+    'parte', 'regla', 'norma', 'tal', 'era', 'es', 'ayer', 'hoy', 'mañana', 'entonces', 'nadie', 'todos', 'todo',
+    'cualquier', 'cualquiera', 'quien', 'cuando', 'para', 'por', 'de', 'prueba', 'muestra',
+  ]);
+  const pronouns = new Set(['me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os']);
+  // verb-forms that can not hold-up a clause on their own
+  const nonFinite$2 = ['Infinitive', 'Gerund', 'Perfecto', 'Participle'];
+
+  const isFinite$4 = (term) => term.tags.has('Verb') && !nonFinite$2.some((tag) => term.tags.has(tag));
+
+  const como = function (terms, i, world) {
+    const term = terms[i];
+    if (term.normal !== 'como' || term.tags.has('Verb')) {
+      return
+    }
+    const setVerb = (reason) => {
+      term.tags.clear();
+      world.methods.one.setTag([term], ['Verb', 'PresentTense', 'FirstPerson'], world, false, reason);
+    };
+    const prev = terms[i - 1];
+    const next = terms[i + 1];
+    // 'como y bebo', 'bebo y como'
+    const isFirst = (t) => Boolean(t) && t.tags.has('Verb') && t.tags.has('FirstPerson');
+    if (next && (next.normal === 'y' || next.normal === 'o') && isFirst(terms[i + 2])) {
+      setVerb('3-como-y-verb');
+      return
+    }
+    if (prev && (prev.normal === 'y' || prev.normal === 'o') && isFirst(terms[i - 2]) && !terms[i - 2].tags.has('Copula')) {
+      setVerb('3-verb-y-como');
+      return
+    }
+    // 'me lo como todo' - an object-pronoun is right before its verb
+    if (prev && pronouns.has(prev.normal)) {
+      setVerb('3-clitic-como');
+      return
+    }
+    // nothing before it, but words like 'no', 'hoy'
+    if (!terms.slice(0, i).every((t) => before$1.has(t.normal))) {
+      return
+    }
+    // .. and no other verb for it to lean on
+    if (terms.some((t, k) => k !== i && isFinite$4(t))) {
+      return
+    }
+    if (!next) {
+      // 'nunca como'
+      if (i > 0) {
+        setVerb('3-neg-como');
+      }
+      return
+    }
+    // 'no como mucho'
+    const isNegated = prev && ['no', 'nunca', 'tampoco', 'casi'].includes(prev.normal);
+    if (next.normal === 'mucho' && isNegated) {
+      setVerb('3-como-mucho');
+      return
+    }
+    if (notAfter.has(next.normal) || next.tags.has('Pronoun') || next.tags.has('Conjunction')) {
+      return
+    }
+    setVerb('3-como-verb');
+  };
+
+  // many verb-forms are also a noun or an adjective - 'vino', 'juego', 'trabajo', 'camino', 'vivo'
+  // and the lexicon gives them to the noun.
+  // so look for one of these, in a place where a verb goes.
+
+  // each subject, and the person of its verb - 'yo vino' is not a verb
+  const subjects$1 = {
+    yo: 'first',
+    tú: 'second',
+    él: 'third',
+    ella: 'third',
+    usted: 'third',
+    nosotros: 'firstPlural',
+    nosotras: 'firstPlural',
+    vosotros: 'secondPlural',
+    vosotras: 'secondPlural',
+    ellos: 'thirdPlural',
+    ellas: 'thirdPlural',
+    ustedes: 'thirdPlural',
+  };
+  // words that are followed by a verb - 'no [vino]', 'se [cierra]', 'dice que [vino]'
+  const before = new Set(['no', 'nunca', 'ya', 'también', 'tampoco', 'siempre', 'me', 'te', 'se', 'nos', 'os', 'le', 'les', 'que', 'si', 'cuando', 'porque', 'donde', 'quien']);
+  // .. these ones begin a clause, and a noun can follow them too
+  const clauseWords = new Set(['que', 'si', 'cuando', 'porque', 'donde', 'quien']);
+  // 'qué vino [tan] bueno'
+  const degrees$1 = new Set(['tan', 'más', 'muy', 'menos']);
+  const reflexives$1 = new Set(['me', 'te', 'se', 'nos', 'os']);
+  const joins$2 = new Set(['y', 'o', 'pero']);
+  // 'vino [mañana]'
+  const dates$1 = new Set(['mañana', 'ayer', 'hoy', 'tarde', 'temprano', 'anoche', 'ahora']);
+  // 'trabajo [de] noche' - but 'trabajo de equipo' is a noun-phrase
+  const deWords = new Set(['día', 'noche', 'tarde', 'mañana', 'nuevo', 'prisa', 'vez', 'pie']);
+  const tenses = { present: 'PresentTense', past: 'PastTense', imperfect: 'Imperfect', future: 'FutureTense' };
+  const persons$1 = {
+    first: 'FirstPerson',
+    second: 'SecondPerson',
+    third: 'ThirdPerson',
+    firstPlural: 'FirstPersonPlural',
+    secondPlural: 'SecondPersonPlural',
+    thirdPlural: 'ThirdPersonPlural',
+  };
+  const nonFinite$1 = ['Infinitive', 'Gerund', 'Perfecto', 'Participle'];
+
+  const isInfinitive$2 = function (str, lexicon) {
+    const tags = lexicon.hasOwnProperty(str) ? lexicon[str] : null;
+    return tags === 'Infinitive' || (Array.isArray(tags) && tags.includes('Infinitive'))
+  };
+  const isFiniteTag = (term) => term.tags.has('Verb') && !nonFinite$1.some((tag) => term.tags.has(tag));
+  // a verb-form after 'la' or 'mi' will become a noun - 'pago la [cuenta]'
+  const isFinite$3 = function (term, i, terms) {
+    const prev = terms[i - 1];
+    return isFiniteTag(term) && !(prev && prev.tags.has('Determiner'))
+  };
+  const isNoun$2 = (term) => Boolean(term) && term.tags.has('Noun') && !term.tags.has('Pronoun');
+  // something that a verb can lead into - 'juego [al] fútbol', 'cierra [la] puerta', 'vivo [aquí]'
+  const isObject = function (term) {
+    if (!term) {
+      return false
+    }
+    const tags = term.tags;
+    return tags.has('Determiner') || tags.has('Preposition') || tags.has('Adverb') || tags.has('Value') || dates$1.has(term.normal)
+  };
+
+  const homographVerbs = function (terms, world) {
+    const lexicon = world.model.one.lexicon;
+    const verb = world.methods.two.transform.verb;
+    const isVerb = (inf) => isInfinitive$2(inf, lexicon);
+    const lookup = function (term, i) {
+      const tags = term.tags;
+      // 'me [visto]' is 'vestir' - a participle needs its auxiliary before it
+      const prev = terms[i - 1];
+      const isReflexive = tags.has('Perfecto') && Boolean(prev) && reflexives$1.has(prev.normal);
+      if (!isReflexive && (tags.has('Verb') || !(tags.has('Noun') || tags.has('Adjective')))) {
+        return null
+      }
+      if (tags.has('Pronoun') || term.implicit !== undefined) {
+        return null
+      }
+      // a name, or a place - 'en Vino Tinto'
+      if (term.normal.length < 3 || (i > 0 && /^\p{Lu}/u.test(term.text || ''))) {
+        return null
+      }
+      return verb.lookup(term.normal, { isVerb, known: true, tenses: Object.keys(tenses) })
+    };
+    const tag = function (term, hit, reason) {
+      term.tags.clear();
+      world.methods.one.setTag([term], ['Verb', tenses[hit.tense], persons$1[hit.person]], world, false, reason);
+    };
+    // is there a verb already, in this part of the sentence? - 'trabajo de día | y estudio de noche'
+    const hasVerb = function (i) {
+      const isEdge = (t) => joins$2.has(t.normal) || /[,;:]/.test(t.post);
+      let start = i;
+      while (start > 0 && !isEdge(terms[start - 1])) {
+        start -= 1;
+      }
+      let end = i;
+      while (end < terms.length - 1 && !isEdge(terms[end]) && !joins$2.has(terms[end + 1].normal)) {
+        end += 1;
+      }
+      return terms.slice(start, end + 1).some(isFinite$3)
+    };
+    let person = null;
+    for (let i = 0; i < terms.length; i += 1) {
+      const term = terms[i];
+      const prev = terms[i - 1];
+      const next = terms[i + 1];
+      const found = lookup(term, i);
+      if (!found) {
+        continue
+      }
+      // one more verb, for the same subject - 'trabajo de día y [estudio] de noche'
+      if (person !== null && prev && joins$2.has(prev.normal)) {
+        const same = found.hits.find((o) => o.person === person);
+        if (same) {
+          tag(term, same, '3-homograph-verb-and');
+        }
+        continue
+      }
+      let hit = null;
+      if (prev && subjects$1.hasOwnProperty(prev.normal)) {
+        // 'ella cierra la puerta'
+        hit = found.hits.find((o) => o.person === subjects$1[prev.normal]);
+      } else if (prev && before.has(prev.normal)) {
+        // 'no vino', 'dice que vino mañana' - but 'más alto que bajo', 'dice que nada importa'
+        // .. and 'donde vivo, nieva mucho'
+        const isEnd = prev.normal !== 'que' && (!next || /,/.test(term.post));
+        const isLoose = clauseWords.has(prev.normal) && !isObject(next) && !isEnd;
+        // an exclamation, with no clause before it - 'que vino tan bueno!'
+        const isExclaim = i === 1 && prev.normal === 'que' && next && degrees$1.has(next.normal);
+        hit = isLoose || isExclaim ? null : found.hits[0];
+      } else if (hasVerb(i)) ; else if (!prev) {
+        // 'Juego al fútbol.', 'Vino mañana.'
+        const after = terms[i + 2];
+        const isOf = next && next.normal === 'de' && !(after && (deWords.has(after.normal) || after.tags.has('Infinitive')));
+        hit = isObject(next) && !isOf ? found.hits[0] : null;
+      } else if (isNoun$2(prev) && isObject(next)) {
+        // 'mi madre cocina la cena'
+        hit = found.hits.find((o) => o.person === 'third' || o.person === 'thirdPlural');
+      }
+      if (hit) {
+        tag(term, hit, '3-homograph-verb');
+        person = hit.person;
+      }
+    }
+  };
+
+  // a negative command is the subjunctive - 'no vengas', 'no te vayas', 'no lo toques'
+  // some of these are also the present-tense of another verb:
+  // 'vengas' is 'venir' here, and not 'tú vengas' from 'vengar'
+
+  // object-pronouns go between 'no' and the verb
+  const clitics$2 = new Set(['me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os']);
+  // the persons that can be told what to do
+  const persons = [
+    ['SecondPerson', 'second'],
+    ['ThirdPerson', 'third'],
+    ['SecondPersonPlural', 'secondPlural'],
+    ['ThirdPersonPlural', 'thirdPlural'],
+    ['FirstPersonPlural', 'firstPlural'],
+  ];
+  // their subjunctive is more likely than the present-tense of the verb it looks like:
+  // 'vengas' (vengar), 'sientas' (sentar), 'creas' (crear), 'mientas' (mentar)
+  const preferred = new Set(['venir', 'sentir', 'creer', 'mentir']);
+  const old = ['PresentTense', 'Subjunctive', 'FirstPerson', 'SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural'];
+
+  const isInfinitive$1 = function (str, lexicon) {
+    const tags = lexicon.hasOwnProperty(str) ? lexicon[str] : null;
+    return tags === 'Infinitive' || (Array.isArray(tags) && tags.includes('Infinitive'))
+  };
+
+  const negativeCommand = function (terms, world) {
+    if (!terms[0] || terms[0].normal !== 'no') {
+      return
+    }
+    let n = 1;
+    while (terms[n] && clitics$2.has(terms[n].normal)) {
+      n += 1;
+    }
+    const term = terms[n];
+    if (!term || !term.tags.has('Verb') || term.tags.has('Imperative') || term.tags.has('Infinitive')) {
+      return
+    }
+    // a statement has its subject - 'no vengas tú', but 'no viene nadie'
+    const isSubjunctive = term.tags.has('Subjunctive');
+    if (!isSubjunctive && !term.tags.has('PresentTense')) {
+      return
+    }
+    const verb = world.methods.two.transform.verb;
+    const lexicon = world.model.one.lexicon;
+    const str = term.normal;
+    for (let k = 0; k < persons.length; k += 1) {
+      const [tag, form] = persons[k];
+      const inf = (verb.fromSubjunctive(str, tag) || '').replace(/([aeií]r)se$/, '$1');
+      // it has to be the subjunctive of a verb that we know
+      if (inf && inf !== str && isInfinitive$1(inf, lexicon) && verb.toSubjunctive(inf)[form] === str) {
+        // 'no paras de hablar' is the present of 'parar' - only these verbs win over a present-tense
+        if (!isSubjunctive && !preferred.has(inf)) {
+          continue
+        }
+        const { setTag, unTag } = world.methods.one;
+        old.forEach((t) => unTag([term], t, world.model.one.tagSet));
+        setTag([term], ['Verb', 'Imperative', tag], world, false, '3-negative-command');
+        return
+      }
+    }
+  };
+
+  // our list of names has few accents - 'María' is found as 'maria'
+  // (and without this, the '-ría' suffix makes it a conditional verb)
+  const names = ['FemaleName', 'MaleName', 'FirstName', 'LastName'];
+  const plain = { á: 'a', é: 'e', í: 'i', ó: 'o', ú: 'u' };
+
+  const accentName = function (terms, i, world) {
+    const term = terms[i];
+    const text = term.text || '';
+    if (term.tags.size > 0 || !/^\p{Lu}\p{Ll}/u.test(text) || !/[áéíóú]/.test(term.normal)) {
+      return null
+    }
+    const str = term.normal.replace(/[áéíóú]/g, (c) => plain[c]);
+    const lexicon = world.model.one.lexicon;
+    const tags = lexicon.hasOwnProperty(str) ? [].concat(lexicon[str]) : [];
+    if (tags.some((tag) => names.includes(tag))) {
+      world.methods.one.setTag([term], tags, world, false, '2-accent-name');
+      return true
+    }
+    return null
+  };
+
   // 1st pass
 
   // these methods don't care about word-neighbours
@@ -11102,6 +13558,7 @@
   const secondPass = function (terms, world) {
     for (let i = 0; i < terms.length; i += 1) {
       let found = isAcronym(terms, i, world);
+      found = found || accentName(terms, i, world);
       found = found || checkEnclitic(terms, i, world);
       found = found || suffixCheck(terms, i, world);
       // found = found || neighbours(terms, i, world)
@@ -11121,12 +13578,24 @@
     }
   };
 
-  const tagger = function (view) {
+  // these methods look at the words before them
+  const fourthPass = function (terms, world) {
+    for (let i = 0; i < terms.length; i += 1) {
+      subjectVerb(terms, i, world);
+      checkSubjunctive(terms, i, world);
+      como(terms, i, world);
+    }
+  };
+
+  const tagger$1 = function (view) {
     const world = view.world;
     view.docs.forEach((terms) => {
       firstPass(terms, world);
       secondPass(terms, world);
       thirdPass(terms, world);
+      fourthPass(terms, world);
+      homographVerbs(terms, world);
+      negativeCommand(terms, world);
     });
     return view
   };
@@ -11254,7 +13723,7 @@
     {
       // two-letter suffixes
       al: jj,
-      ño: jj,
+      // ño: jj, - 'otoño', 'dueño', 'puño' are nouns - see leño/reño/teño below
       // no: jj,
       // do: vb,
       // ar: vb,
@@ -11278,7 +13747,7 @@
       ita: jj,
       izo: jj,
       cto: jj,
-      ana: jj,
+      // ana: jj, - 'semana', 'ventana', 'manzana' - see iana/cana below
       eos: jj,
       // ado: vb,
       // ndo: first, - 'ando'/'endo' gerund rules cover this
@@ -11325,7 +13794,7 @@
       íaco: jj,
       áceo: jj,
       áneo: jj,
-      icio: jj,
+      icio: nn, // edificio, servicio, ejercicio
       culo: jj,
       aria: jj,
       bles: jj,
@@ -11338,7 +13807,7 @@
       osas: jj,
       ales: jj,
       iles: jj,
-      anos: jj,
+      // anos: jj, - 'hermanos', 'veranos'
       osos: jj,
       'ción': nn,
       idad: nn,
@@ -11375,12 +13844,17 @@
       ario: jj,
       orio: jj,
       iano: jj,
-      dero: jj,
+      dero: nn, // panadero, fregadero
       fero: jj,
       jero: jj,
       lero: jj,
-      nero: jj,
-      tero: jj,
+      nero: nn, // cocinero, jardinero, marinero
+      tero: nn, // cartero, carpintero, zapatero
+      iana: jj,
+      cana: jj,
+      leño: jj, // madrileño, brasileño
+      reño: jj,
+      teño: jj,
       ares: pl, // lugares, hogares
       ores: pl, // profesores, flores
       rios: jj,
@@ -11391,6 +13865,8 @@
       mente: rb,
       ísimo: jj,
       icano: jj,
+      ianos: jj,
+      canos: jj,
       ntino: jj,
       tivas: jj,
       andés: jj,
@@ -11562,9 +14038,9 @@
     'fecha', 'sede', 'sociedad', 'noche',
     'gente', 'calle', 'ley', 'clase',
     'mano', 'foto', 'moto', 'flor', 'radio',
-    'sal', 'piel', 'miel', 'nube', 'sangre',
+    'sal', 'piel', 'miel', 'nube', 'sangre', 'tos',
   ]);
-  var exceptions$1 = { f, m };
+  var genders = { f, m };
 
   //sweep-through all suffixes
   const bySuffix = function (str) {
@@ -11585,10 +14061,10 @@
   };
 
   const guessGender = function (str) {
-    if (exceptions$1.f.has(str)) {
+    if (genders.f.has(str)) {
       return 'f'
     }
-    if (exceptions$1.m.has(str)) {
+    if (genders.m.has(str)) {
       return 'm'
     }
     return bySuffix(str)
@@ -11652,51 +14128,13 @@
     return arr
   };
 
-  // singular words that end in -s
-  const exceptions = new Set([
-    'análisis',
-    'jueves',
-    'ciempiés',
-    // weekdays
-    'lunes',
-    'martes',
-    'miércoles',
-    'viernes',
-    // invariants + singulars in -s
-    'crisis',
-    'tesis',
-    'dosis',
-    'sintaxis',
-    'énfasis',
-    'paréntesis',
-    'oasis',
-    'virus',
-    'campus',
-    'dios',
-    'adiós',
-    'vals',
-  ]);
-
+  // 'gatos', 'cafés' - but not 'lunes', 'crisis', 'país', 'paraguas'
   const looksPlural = function (str) {
     // not long enough to be plural - 'gas', 'mes', 'res', 'tos'
     if (!str || str.length <= 3) {
       return false
     }
-    if (exceptions.has(str)) {
-      return false
-    }
-    if (!str.endsWith('s')) {
-      return false
-    }
-    // stressed final syllable - 'país', 'inglés', 'autobús', 'cortés'
-    if (/[áéíóú]s$/.test(str)) {
-      return false
-    }
-    // 'crisis'-type words
-    if (str.endsWith('sis') || str.endsWith('xis')) {
-      return false
-    }
-    return true
+    return !isSingular(str)
   };
 
   var methods = {
@@ -11709,7 +14147,7 @@
 
   var preTagger = {
     compute: {
-      preTagger: tagger
+      preTagger: tagger$1
     },
     model: {
       two: model
@@ -11718,35 +14156,294 @@
     hooks: ['preTagger']
   };
 
+  // the left-right tagger - rules that change one term, by looking at the word or tag on either side of it.
+  // this is the same rule-format, and the same runner, as compromise's own 'left-right' tagger
+  // - it is copied here because compromise does not export it yet.
+  // this file has no language in it. the rules are in ./by-word.js and ./by-tag.js
+
+  // a neighbour is a word or a #Tag
+  const isContext = /^(?:#[A-Za-z][A-Za-z0-9]*|[\p{L}\p{N}][\p{L}\p{N}'’-]*)$/u;
+  // an action is a #Tag to add, or a !#Tag to remove
+  const isAction = /^!?#[a-z][a-z0-9]*$/i;
+
+  // 'foo', '#Noun', or '(foo|#Noun)' - these all describe one neighbour
+  const parseContext = function (str, fail) {
+    const isList = str.startsWith('(') && str.endsWith(')');
+    const list = isList ? str.slice(1, -1).split('|') : [str];
+    if ((isList && list.length < 2) || list.some(s => !isContext.test(s))) {
+      fail();
+    }
+    const words = new Set();
+    const tags = [];
+    list.forEach(s => {
+      if (s.startsWith('#')) {
+        tags.push(s.slice(1));
+      } else {
+        words.add(s);
+      }
+    });
+    return { words, tags }
+  };
+
+  // turn '[left] _ [right] -> #Tag | !#Tag' into an object
+  const parse$1 = function (key, str) {
+    const fail = () => {
+      throw new Error(`Invalid left-right rule for "${key}": ${str}. Expected "[left] _ [right] -> #Tag | !#Tag".`)
+    };
+    if (typeof str !== 'string') {
+      fail();
+    }
+    const parts = str.split('->').map(s => s.trim());
+    if (parts.length !== 2) {
+      fail();
+    }
+    // every action is done, in this order
+    const actions = parts[1].split('|').map(s => {
+      s = s.trim();
+      if (!isAction.test(s)) {
+        fail();
+      }
+      return s.startsWith('!') ? { unTag: s.slice(2) } : { tag: s.slice(1) }
+    });
+    // '_' is our term, with one neighbour at most on each side
+    const terms = parts[0].split(/\s+/);
+    const index = terms.indexOf('_');
+    if (index < 0 || index > 1 || terms.length - index > 2) {
+      fail();
+    }
+    const rule = { actions, reason: str };
+    if (index === 1) {
+      let left = terms[0];
+      if (left.startsWith('^')) {
+        left = left.slice(1);
+        // how far our term is from the start of its clause
+        rule.start = left ? 1 : 0;
+      }
+      if (left) {
+        rule.pre = parseContext(left, fail);
+      }
+    }
+    if (index < terms.length - 1) {
+      let right = terms[index + 1];
+      if (right.endsWith('$')) {
+        right = right.slice(0, -1);
+        // how far our term is from the end of its clause
+        rule.end = right ? 1 : 0;
+      }
+      if (right) {
+        rule.post = parseContext(right, fail);
+      }
+    }
+    return rule
+  };
+
+  // parse all the rules once, when the model loads.
+  // a key can be several words - 'foo|bar'
+  const compile = function (rules) {
+    const out = {};
+    Object.entries(rules).forEach(([key, list]) => {
+      if (typeof list !== 'string' && !Array.isArray(list)) {
+        throw new Error(`Left-right rules for "${key}" must be a string or an array.`)
+      }
+      const parsed = [list].flat().map(str => parse$1(key, str));
+      key.split('|').forEach(k => {
+        k = k.replace(/^#/, '');
+        out[k] = out[k] || [];
+        out[k].push(...parsed);
+      });
+    });
+    return out
+  };
+
+  // no context means anything can be on that side
+  const isMatch = function (term, context) {
+    if (context === undefined) {
+      return true
+    }
+    if (!term) {
+      return false
+    }
+    // the 'de' of 'del'
+    if (context.words.has(term.normal) || (term.machine && context.words.has(term.machine))) {
+      return true
+    }
+    return context.tags.some(tag => term.tags.has(tag))
+  };
+
+  // find the rules in this list that fit the term at i
+  const collect = function (list, terms, i, todo) {
+    for (let r = 0; r < list.length; r += 1) {
+      const rule = list[r];
+      if (rule.start !== undefined && i !== rule.start) {
+        continue
+      }
+      if (rule.end !== undefined && i !== terms.length - 1 - rule.end) {
+        continue
+      }
+      if (isMatch(terms[i - 1], rule.pre) && isMatch(terms[i + 1], rule.post)) {
+        todo.push([terms[i], rule]);
+      }
+    }
+  };
+
+  // go through the document once.
+  // every rule looks at the tags as they were, and then all the tagging is done at the end.
+  const leftRight$1 = function (document, model, world) {
+    const { byWord, byTag } = model;
+    const { setTag, unTag } = world.methods.one;
+    const todo = [];
+    document.forEach(terms => {
+      for (let i = 0; i < terms.length; i += 1) {
+        const term = terms[i];
+        if (Object.hasOwn(byWord, term.normal)) {
+          collect(byWord[term.normal], terms, i, todo);
+        }
+        // the 'el' of 'del'
+        if (term.machine && term.machine !== term.normal && Object.hasOwn(byWord, term.machine)) {
+          collect(byWord[term.machine], terms, i, todo);
+        }
+        term.tags.forEach(tag => {
+          if (Object.hasOwn(byTag, tag)) {
+            collect(byTag[tag], terms, i, todo);
+          }
+        });
+      }
+    });
+    todo.forEach(([term, rule]) => {
+      const reason = 'left-right: ' + rule.reason;
+      rule.actions.forEach(action => {
+        if (action.unTag) {
+          unTag([term], action.unTag, world.model.one.tagSet, reason);
+        } else {
+          setTag([term], action.tag, world, null, reason);
+        }
+      });
+    });
+  };
+
+  // rules for one word, by the word or tag on either side of it.
+  // '_' is our word - 'a _ -> #Adverb' means 'after the word "a", tag this as an Adverb'
+  // the syntax is in ./README.md
+  var byWord = {
+    // 'a [menudo]' - but 'un menudo problema'
+    menudo: ['a _ -> #Adverb'],
+    // 'de [nuevo]', 'de [repente]' - set phrases that say how, or when
+    'nuevo|pronto|repente|inmediato': ['de _ -> #Adverb'],
+    // 'por [último]', 'por [cierto]'
+    'último|cierto|completo': ['por _ -> #Adverb'],
+    // 'en [serio]', 'en [general]'
+    'serio|general|absoluto': ['en _ -> #Adverb'],
+
+    // ==a word that is a noun, after its article==
+    // 'el [sobre] está en la mesa' - an envelope
+    sobre: ['(el|un|este|ese|mi|tu|su) _ -> #Noun'],
+    // 'la [cerca] del jardín' - a fence
+    cerca: ['(la|una) _ -> #Noun'],
+    // 'la [era] digital' - an age
+    era: ['(la|una|esta|nueva) _ -> #Noun'],
+    // 'sin [duda]', 'tengo una [duda]'
+    duda: ['(sin|la|una|ninguna) _ -> #Noun'],
+    // 'estoy de [acuerdo]', 'un [acuerdo]'
+    acuerdo: ['(de|el|un) _ -> #Noun'],
+    // 'cambio de [idea]'
+    idea: ['(de|la|una|ni|buena|mala) _ -> #Noun'],
+    // 'por la [tarde]', 'esta [tarde]' - but 'llega tarde'
+    tarde: ['(la|una|esta|esa|aquella|cada|toda|buena) _ -> #Noun'],
+
+    // ==a word that is a verb, after its pronoun==
+    // 'se [para] en la esquina', 'no [para] de llover' - but 'no es para mí'
+    para: ['se _ -> #Verb | #PresentTense', 'no _ de -> #Verb | #PresentTense'],
+    // 'espero que [entre]'
+    entre: ['que _ $ -> #Verb | #Subjunctive'],
+
+    // ==prepositions==
+    // '[bajo] la mesa hay un gato' - but 'yo bajo la escalera'
+    bajo: ['^ _ #Determiner -> #Preposition'],
+    // '[debido] a la lluvia'
+    debido: ['_ a -> #Preposition'],
+
+    // ==adjectives==
+    // 'el lunes [pasado]', 'la semana [pasada]' - but 'ha pasado'
+    'pasado|pasada': ['(#WeekDay|#Month|año|mes|siglo|verano|invierno|otoño|semana|noche|primavera|vez) _ -> #Adjective'],
+
+    // 'tiene buena [vista]' - but 'vista la situación'
+    vista: ['(buena|mala|corta|larga) _ -> #Noun'],
+    // 'en [medio] de la calle' - but 'medio litro'
+    medio: ['en _ de -> #Noun'],
+  };
+
+  // rules for any word that has this tag, by the word or tag on either side of it.
+  // '_' is our word - '#Determiner _ $ -> #Noun' means 'after a Determiner, at the end of the clause, tag this as a Noun'
+  // the syntax is in ./README.md
+  var byTag = {
+    '#Adjective': [
+      // el [rojo], los [ricos] - an adjective with nothing to describe
+      '#Determiner _ $ -> #Noun',
+      // el [final] de, lo [bueno] del
+      '#Determiner _ (de|del) -> #Noun',
+    ],
+    '#Adverb': [
+      // la [tarde], el [bien]
+      '#Determiner _ $ -> #Noun',
+    ],
+
+    '#Imperative': [
+      // 'en cuanto [llegue]', 'cuando [vuelva]' - a subjunctive, and no command
+      '(cuanto|cuando|aunque|mientras|quizás|ojalá) _ -> !#Imperative | #Subjunctive',
+    ],
+  };
+
+  // this is called by the postTagger, before its other rules
+  var leftRight = {
+    model: {
+      two: {
+        leftRight: {
+          byWord: compile(byWord),
+          byTag: compile(byTag),
+        },
+      },
+    },
+    methods: {
+      two: { leftRight: leftRight$1 },
+    },
+  };
+
   var matches = [
     // east berlin
     { match: '[este] #Place', group: 0, tag: 'Adjective', reason: 'este-place' },
-    // hundred and two
-    { match: '#Value [y] #Value', group: 0, tag: 'TextValue', reason: 'num-y-num' },
-    // minus 8
-    { match: '[menos] #Value', group: 0, tag: 'TextValue', reason: 'minus 4' },
+    // ('treinta y dos' and 'menos cinco' are done in ./numbers.js)
     // 3 pintas de cerveza
     { match: '#Value [#PresentTense] de #Noun', group: 0, tag: 'Plural', reason: '3-pintas' },
 
-    // adjective-noun
-    { match: '#Determiner [#Adjective]$', group: 0, tag: 'Noun', reason: 'det-adj' },
-    // la tarde
-    { match: '#Determiner [#Adverb]$', group: 0, tag: 'Noun', reason: 'det-adv' },
-    // el final de
-    { match: '#Determiner [#Adjective] (de|del)', group: 0, tag: 'Noun', reason: 'det-adj' },
+    // ('el rojo', 'la tarde' and 'el final de' are done in ../leftRight/by-tag.js)
+
+    // 'un poco de sal' - but 'un poco cansado'
+    { match: 'un [poco] de', group: 0, tag: 'Noun', reason: 'un-poco-de' },
+    // 'mucho calor', 'poco tiempo' - like 'mucha' and 'pocos' are
+    { match: '[(mucho|poco|tanto|demasiado|bastante)] (#Noun && !#Pronoun && !#ProperNoun)', group: 0, tag: 'Determiner', reason: 'mucho-noun' },
+    // ('a menudo', 'de nuevo' and 'por último' are done in ../leftRight/by-word.js)
+    // ('hace frío' and 'habla español' are done in ./noun-phrase.js - a '{hacer/verb}' is not conjugated inside a (list|of|choices))
+
+    // 'dar las gracias', 'pido el perdón'
+    { match: '(#Determiner && !muchas && !mil) [(gracias|perdón)]', group: 0, tag: 'Noun', reason: 'las-gracias' },
+    // 'sí, quiero' - a whole answer
+    { match: '^[(sí|vale)]$', group: 0, tag: 'Expression', reason: 'sí-answer' },
 
     // homographs - 'él vino a casa' (he came home)
     { match: '#Pronoun [vino] (a|de|en|con)', group: 0, tag: ['Verb', 'PastTense', 'ThirdPerson'], reason: 'el-vino' },
-    // 'la cura', 'el canto' - determiner + verb-form is a noun
-    { match: '(el|la|un|una) [#PresentTense]$', group: 0, tag: 'Noun', reason: 'la-cura' },
-    { match: '(el|la|un|una) [#PresentTense] #Preposition', group: 0, tag: 'Noun', reason: 'el-canto-de' },
-    // 'las casas' - plural determiner + verb-form is a plural noun
-    { match: '(los|las|unos|unas) [#PresentTense]$', group: 0, tag: 'Plural', reason: 'las-casas' },
+    // (articles before a verb-form are done in ./article-clitic.js)
+    // 'este come mucho', 'esa es mi casa' - with a verb after it, it is the thing itself
+    {
+      match: '[(este|esta|estos|estas|ese|esa|esos|esas|aquel|aquella|aquellos|aquellas)] (#Copula|#Auxiliary|#Modal|#PresentTense|#PastTense|#FutureTense|#Conditional)',
+      group: 0,
+      tag: 'Pronoun',
+      reason: 'este-verb'
+    },
     // 'gran parte de', 'forma parte de'
     { match: '(gran|mayor|buena|toda|esa|esta) [parte]', group: 0, tag: 'Noun', reason: 'gran-parte' },
 
     // no exageres
-    { match: 'no [#Noun]', group: 0, tag: 'Verb', reason: 'no-noun' },
+    { match: 'no [(#Noun && !#Pronoun)]', group: 0, tag: 'Verb', reason: 'no-noun' },
 
     // moods
     // 'espero que tengas' - a command-form after 'que' is subjunctive
@@ -11758,47 +14455,1127 @@
 
     // auxiliary verbs
     { match: '[#Modal] #Verb', group: 0, tag: 'Auxiliary', reason: 'modal-verb' },
-    // alcanzar + infinitive (to manage to do)
-    // comenzar + infinitive (to begin doing)
+    // ('{seguir/verb}' is any form of the verb - compromise conjugates the infinitive, to find them)
+    // alcanzar a + infinitive (to manage to do)
+    // comenzar a + infinitive (to begin doing)
+    // echar a + infinitive (to begin doing)
+    { match: '[{alcanzar/verb}] a #Infinitive', group: 0, tag: 'Auxiliary', reason: 'alcanzar-a-inf' },
+    { match: '[{comenzar/verb}] a #Infinitive', group: 0, tag: 'Auxiliary', reason: 'comenzar-a-inf' },
+    { match: '[{echar/verb}] a #Infinitive', group: 0, tag: 'Auxiliary', reason: 'echar-a-inf' },
     // resultar + infinitive (to end up doing)
-    {
-      match: '[(alcanzar|comenzar|resultar)] #Infinitive',
-      group: 0,
-      tag: 'Auxiliary',
-      reason: 'alcanzar-inf'
-    },
-    // haber de + infinitive (to have to do)
+    { match: '[{resultar/verb}] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'resultar-inf' },
+    // haber de + infinitive (to have to do) - 'de' stays a preposition
     // parar de + infinitive (to stop doing)
-    { match: '[{haber/verb} de] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'haber-de-inf' },
-    { match: '[{parar/verb} de] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'haber-de-inf' },
+    // acabar de + infinitive (to have just done)
+    { match: '[{haber/verb}] de #Infinitive', group: 0, tag: 'Auxiliary', reason: 'haber-de-inf' },
+    { match: '[{parar/verb}] de #Infinitive', group: 0, tag: 'Auxiliary', reason: 'parar-de-inf' },
+    { match: '[{acabar/verb}] de #Infinitive', group: 0, tag: 'Auxiliary', reason: 'acabar-de-inf' },
+    // quedar en + infinitive (to arrange to do)
+    { match: '[{quedar/verb}] en #Infinitive', group: 0, tag: 'Auxiliary', reason: 'quedar-en-inf' },
     // seguir + gerund (to keep on doing, to continue to do)
     { match: '[{seguir/verb}] #Gerund', group: 0, tag: 'Auxiliary', reason: 'seguir-gerund' },
     // be walking
     { match: '[{estar/verb}] #Gerund', group: 0, tag: 'Auxiliary', reason: 'estar-gerund' },
-    // andar + present participle (to go about done)
-    { match: '[{andar/verb}] #Verb', group: 0, tag: 'Auxiliary', reason: 'andar-verb' },
-    // acabar (present tense) de + past participle (to have recently done)
-    { match: '[{acabar/verb}] #Verb de', group: 0, tag: 'Auxiliary', reason: 'acabar-verb-de' },
-    // echar a + infinitive (to begin doing)
-    { match: '[{echar/verb}] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'echar-inf' },
-    // quedar en + infinitive (to arrange to do )
-    { match: '[{quedar/verb} en] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'quedar-en-inf' },
+    // andar + gerund (to go about doing)
+    { match: '[{andar/verb}] #Gerund', group: 0, tag: 'Auxiliary', reason: 'andar-gerund' },
     // poder  "to be able to"
     { match: '[{poder/verb}] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'poder-inf' },
+    // 'se venden casas' - the thing that is sold, not 'tú casas'
+    { match: 'se #ThirdPersonPlural [(#SecondPerson && /s$/)]', group: 0, tag: 'Plural', reason: 'se-venden-casas' },
     // any missing estar
     { match: '[#Copula] #Infinitive', group: 0, tag: 'Auxiliary', reason: 'copula-inf' },
-
-    // possessives - 'my taste'
-    { match: '(#Possessive && #Determiner) [#FirstPerson]', group: 0, tag: 'Noun', reason: 'mi-gusto' },
-    //Los avances en
-    { match: '(los|las) [#Verb] #Preposition', group: 0, tag: 'Plural', reason: 'los-advances' },
-    //confundo los numbres
-    { match: '#Verb (los|las) [#Verb]$', group: 0, tag: 'Plural', reason: 'los-numbres' },
-    //de la cola
-    { match: 'de (la|las) [#Verb]', group: 0, tag: 'Noun', reason: 'de-la-cola' },
-    //of the #verb
-    { match: 'del [#Verb]', group: 0, tag: 'Noun', reason: 'del-verb' }
   ];
+
+  // la / los / las are articles, and are also object-pronouns - 'las compras' is 'the purchases', and 'you buy them'
+  // so when the next word is a verb-form, choose between them:
+  //  1. can it follow this article at all? - 'los tengo', 'la veo', 'la tienen' can not
+  //  2. is it a real verb-form? - 'la calle', 'los bailes' are only a subjunctive, and want a 'no' or a 'que'
+  //     and 'la tiene', 'los vendes' are '-er' verbs, that do not look like a noun
+  //  3. what is around it? - 'ella la cuenta' and 'la paga Juan', but 'en la cuenta' and 'la cuenta es alta'
+  // .. while un / una / unos / unas, and mi / tu / su, are never pronouns - and 'el' is one only by a typo ('el tiene')
+
+  // is it a plural?
+  const articles = { el: false, un: false, una: false, unos: true, unas: true, la: false, los: true, las: true };
+  // 'este libro', 'esas botas' - a demonstrative can be a subject too, like 'él' - 'este come mucho'
+  const demonstratives = { este: false, esta: false, estos: true, estas: true, ese: false, esa: false, esos: true, esas: true, aquel: false, aquella: false, aquellos: true, aquellas: true };
+  // .. and these are only ever before a noun - 'cada cambio', 'ningún trabajo'
+  const quantifiers = { cada: false, algún: false, ningún: false, cualquier: false };
+  Object.assign(articles, demonstratives, quantifiers);
+  const clitics$1 = new Set(['la', 'los', 'las', 'lo']);
+  // feminine nouns in '-o'
+  const femaleO = new Set(['mano', 'foto', 'moto', 'radio', 'modelo']);
+  // words that an object-pronoun follows - 'no la veo', 'ella la cuenta', 'se la doy'
+  const verbBefore = new Set('no,nunca,tampoco,me,te,se,nos,os,le,les'.split(',').concat(Object.keys(subjects$1)));
+  // .. or a noun - 'si la cuenta es alta', but 'si la compra'
+  const clauseBefore = new Set('que,si,cuando,porque,donde,quien,como,ya,también,siempre,aquí,ahora,hoy'.split(','));
+  const joins$1 = new Set(['y', 'o', 'pero', 'ni']);
+
+  const getStr = (term) => term.implicit || term.normal;
+  const has$3 = (term, tag) => Boolean(term) && term.tags.has(tag);
+  const hasPunct$2 = (term) => /[,;:.!?]/.test(term.post || '');
+  const isFinite$2 = (term) => has$3(term, 'Verb') && !['Infinitive', 'Gerund', 'Perfecto'].some((tag) => has$3(term, tag));
+  const isAdverb = (term) => has$3(term, 'Adverb') || has$3(term, 'Negative');
+
+  const tagArticles = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    const { noun, verb } = world.methods.two.transform;
+    const lexicon = world.model.one.lexicon;
+    const isVerb = (inf) => lexicon.hasOwnProperty(inf) && [].concat(lexicon[inf]).includes('Infinitive');
+    // a noun that we know - 'la parte', 'las partes'
+    const isKnown = (str) => [str, noun.fromPlural(str)].some((s) => genders.f.has(s) || genders.m.has(s) || lexicon[s] === 'Noun');
+
+    view.docs.forEach((terms) => {
+      // does a verb begin here? - '[es] alta', '[la paga] Juan', '[ya no] van'
+      const verbAt = function (n) {
+        while (isAdverb(terms[n])) {
+          n += 1;
+        }
+        const term = terms[n];
+        if (term && (clitics$1.has(getStr(term)) || verbBefore.has(getStr(term)))) {
+          return isFinite$2(terms[n + 1])
+        }
+        return isFinite$2(term)
+      };
+      let choose = null;
+      // what do the words after it say?
+      const lookAfter = function (i) {
+        const next = terms[i + 1];
+        if (!next || hasPunct$2(terms[i])) {
+          return null
+        }
+        // 'la intenta comprar'
+        if (has$3(next, 'Infinitive') || has$3(next, 'Gerund')) {
+          return 'Verb'
+        }
+        // 'la cuenta es alta', 'la toma de la ciudad', 'las cocinas modernas'
+        if (verbAt(i + 1) || getStr(next) === 'de' || has$3(next, 'Adjective')) {
+          return 'Noun'
+        }
+        // 'la compra y la vende', but 'las casas y el gato'
+        if (joins$1.has(getStr(next)) && terms[i + 2]) {
+          const str = getStr(terms[i + 2]);
+          if (articles.hasOwnProperty(str) && has$3(terms[i + 3], 'Verb')) {
+            return choose(i + 2)
+          }
+          return verbAt(i + 2) ? 'Verb' : 'Noun'
+        }
+        // 'la limpia cada día', 'la paga Juan', 'la canta muy bien'
+        const isAfter = ['Adverb', 'Determiner', 'Value', 'ProperNoun', 'Pronoun', 'Date'].some((tag) => has$3(next, tag));
+        return isAfter ? 'Verb' : null
+      };
+      // is the verb-form after this article a noun, or a verb?
+      choose = function (i) {
+        const art = getStr(terms[i]);
+        const term = terms[i + 1];
+        const str = term.normal;
+        const prev = terms[i - 1];
+        const before = prev && !hasPunct$2(prev) ? getStr(prev) : '';
+        // 'el baile', 'un viaje', 'del hecho' - but 'el' may be 'él', before its own verb-form - 'el tiene'
+        const isDemonstrative = demonstratives.hasOwnProperty(art);
+        const isEl = art === 'el' || isDemonstrative;
+        const isThird = has$3(term, 'ThirdPerson') || (isDemonstrative && has$3(term, 'ThirdPersonPlural'));
+        if (!clitics$1.has(art) && !(isEl && isThird)) {
+          return 'Noun'
+        }
+        // 'estos trabajan' - but 'estos jóvenes'
+        if (isDemonstrative && has$3(term, 'ThirdPersonPlural')) {
+          return isKnown(str) ? 'Noun' : 'Verb'
+        }
+        // 'la mujer', 'los vestidos', 'los cuadernos' - and 'en la cuenta', 'pago la cuenta'
+        const isObject = before && (has$3(prev, 'Preposition') || has$3(prev, 'Verb'));
+        if (!isFinite$2(term) || (/[^m]os$/.test(str) && art !== 'la') || isObject) {
+          return 'Noun'
+        }
+        // 'los tengo', 'la veo', 'la vi', 'la tienen', 'la tienes', 'los tenemos' - but 'la caries'
+        const agrees = art === 'la' ? !/[oéíón]$/.test(str) && (!str.endsWith('s') || noun.fromPlural(str) === str) : isEl || /[sx]$/.test(str);
+        if (!agrees || has$3(term, 'FirstPersonPlural')) {
+          return 'Verb'
+        }
+        // 'la calle', 'los bailes' are only a subjunctive - 'no la calle', 'que la calle', but 'que la calle es larga'
+        const isPresent = has$3(term, 'PresentTense');
+        if (has$3(term, 'Subjunctive') || has$3(term, 'Imperative') || (!isPresent && !has$3(term, 'PastTense') && !has$3(term, 'FutureTense') && !has$3(term, 'Conditional'))) {
+          const isClause = verbBefore.has(before) || (clauseBefore.has(before) && lookAfter(i + 1) !== 'Noun');
+          return isClause ? 'Verb' : 'Noun'
+        }
+        // 'la tenía', 'la tiene', 'los vendes' - but 'la parte', 'las luces'
+        if (!isPresent || (/es?$/.test(str) && !isKnown(str))) {
+          return 'Verb'
+        }
+        // 'ella la cuenta', 'María la visita', 'mi madre la cocina'
+        if (!isEl && (verbBefore.has(before) || (before && has$3(prev, 'Noun') && !has$3(prev, 'Date')))) {
+          return 'Verb'
+        }
+        // 'si la cuenta es alta', but 'dice que la compra'
+        return lookAfter(i + 1) || (clauseBefore.has(before) ? 'Verb' : 'Noun')
+      };
+
+      for (let i = 0; i < terms.length - 1; i += 1) {
+        const art = getStr(terms[i]);
+        const term = terms[i + 1];
+        const str = term.normal;
+        // 'mi cuenta', 'sus viajes' - but 'tu compras' is a typo
+        const isPossessive = has$3(terms[i], 'Possessive') && has$3(terms[i], 'Determiner') && !(art === 'tu' && has$3(term, 'SecondPerson'));
+        if (!clitics$1.has(art) && !articles.hasOwnProperty(art) && !isPossessive) {
+          continue
+        }
+        const isPlural = isPossessive ? art.endsWith('s') : articles[art];
+        const isClitic = clitics$1.has(art) && (terms[i].tags.has('Determiner') || art === 'lo');
+        // 'la ha visto', 'los puede ver'
+        if (isClitic && (has$3(term, 'Auxiliary') || (has$3(term, 'Modal') && isFinite$2(term)))) {
+          terms[i].tags.clear();
+          setTag([terms[i]], 'Pronoun', world, false, 'clitic-aux');
+          continue
+        }
+        if (has$3(term, 'Pronoun') || has$3(term, 'Copula') || has$3(term, 'Auxiliary') || /\p{Lu}/u.test(term.text) || !(isClitic || terms[i].tags.has('Determiner'))) {
+          continue
+        }
+        if (has$3(term, 'Verb')) {
+          // 'el puede' is 'él puede' - but 'el suelo'
+          if (art === 'lo' || (has$3(term, 'Modal') && has$3(term, 'ThirdPerson'))) {
+            continue
+          }
+          if (choose(i) === 'Noun') {
+            term.tags.clear();
+            setTag([term], 'Noun', world, false, 'article-noun');
+          } else {
+            if (isClitic) {
+              terms[i].tags.clear();
+              setTag([terms[i]], 'Pronoun', world, false, 'clitic-verb');
+            }
+            continue
+          }
+        } else if (isClitic && (has$3(term, 'Noun') || (has$3(term, 'Adjective') && art !== 'lo'))) {
+          // a word in the lexicon, that can not follow this article - 'la trabajo', 'los camino', 'lo cuento', 'la presto'
+          const agrees = art === 'la' ? !str.endsWith('o') || femaleO.has(str) : art !== 'lo' && /[sx]$/.test(str);
+          const found = agrees || str.length < 3 ? null : verb.lookup(str, { isVerb, known: true, tenses: Object.keys(tenses) });
+          if (found) {
+            const hit = found.hits[0];
+            terms[i].tags.clear();
+            setTag([terms[i]], 'Pronoun', world, false, 'clitic-verb');
+            term.tags.clear();
+            setTag([term], ['Verb', tenses[hit.tense], persons$1[hit.person]], world, false, 'clitic-verb');
+            continue
+          }
+        }
+        if (!has$3(term, 'Noun') || art === 'lo') {
+          continue
+        }
+        // 'las flores', 'la rosa' are not names
+        if (has$3(term, 'ProperNoun')) {
+          term.tags.clear();
+          setTag([term], 'Noun', world, false, 'article-noun');
+        }
+        // 'los lunes', 'las crisis' - but 'el paraguas'
+        if (isPlural && /[sx]$/.test(str)) {
+          setTag([term], 'Plural', world, false, 'plural-article');
+        } else if (!isPlural && has$3(term, 'Plural')) {
+          setTag([term], 'Singular', world, false, 'singular-article');
+        }
+      }
+    });
+  };
+
+  // the lexicon gives 'limpia', 'duras', 'alegres' to a verb, and 'cara', 'rojas', 'china' to a name
+  // but after 'ser' or 'estar', a form of an adjective that we know is that adjective - 'es limpia', 'son rojas'
+  const copulaAdjective = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    const lexicon = world.model.one.lexicon;
+    const { fromFemale, fromFemalePlural, toSingular } = world.methods.two.transform.adjective;
+    const isAdj = (str) => lexicon[str] === 'Adjective';
+    view.docs.forEach((terms) => {
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        const tags = term.tags;
+        if (/\p{Lu}/u.test(term.text) || !(tags.has('Verb') || tags.has('ProperNoun'))) {
+          continue
+        }
+        // look back over 'casi', 'muy', 'tan' - 'está casi vacía'
+        let n = i - 1;
+        while (n > 0 && terms[n].tags.has('Adverb') && !/[,;:.!?]/.test(terms[n].post || '')) {
+          n -= 1;
+        }
+        if (!terms[n].tags.has('Copula') || /[,;:.!?]/.test(terms[n].post || '')) {
+          continue
+        }
+        const str = term.normal;
+        const isPlural = str.endsWith('s');
+        let isFemale = false;
+        let found = isAdj(str);
+        if (!found && /as?$/.test(str)) {
+          isFemale = isAdj(isPlural ? fromFemalePlural(str, lexicon) : fromFemale(str, lexicon));
+          found = isFemale;
+        }
+        if (found || (isPlural && isAdj(toSingular(str, lexicon)))) {
+          tags.clear();
+          const out = ['Adjective', isPlural ? 'PluralAdjective' : 'SingularAdjective'];
+          if (isFemale || /os?$/.test(str)) {
+            out.push(isFemale ? 'FemaleAdjective' : 'MaleAdjective');
+          }
+          setTag([term], out, world, false, 'copula-adjective');
+        }
+      }
+    });
+  };
+
+  // forms of 'ser' that describe, more than they tell of an event - 'es educada', but 'fue construida'
+  const describes$1 = new Set(['soy', 'eres', 'es', 'somos', 'sois', 'son', 'era', 'eras', 'éramos', 'erais', 'eran', 'sea', 'seas', 'sean']);
+  const isEstar = /^est[aáeéuo]/;
+  const isParecer = /^pare(c[eií]|zc)/;
+  // 'abierta' -> 'abierto'
+  const toMasc$1 = (str) => str.replace(/(as|os|a)$/, 'o');
+  // participles that are things, more often - 'es comida italiana'
+  const things$1 = new Set('comida,bebida,entrada,salida,llegada,herida,mirada,medida,partida,caída,subida,bajada,jugada,llamada,parada,pedido,hecho,dicho,puesto,vuelta,vista'.split(','));
+  // 'amado' -> 'amar', 'vendidas' -> 'vender', 'vendir'
+  const toInfinitives = (str) => (/ad[oa]s?$/.test(str) ? [str.replace(/ad[oa]s?$/, 'ar')] : [str.replace(/id[oa]s?$/, 'er'), str.replace(/id[oa]s?$/, 'ir')]);
+  const looksParticiple$1 = /([aií]d|t|ch|s)[oa]s?$/;
+  // participles that say what someone is like - and their 'por' is a reason, not the one who did it
+  //  'es conocido por su música', 'es admirada por ser valiente' - but 'es conocido por todos'
+  const stative = new Set('conocido,reconocido,admirado,respetado,criticado,apreciado,recordado,temido,querido,preocupado,interesado,caracterizado,obsesionado,apasionado,destacado,distinguido'.split(','));
+  const reasons = new Set(['lo', 'eso', 'esto', 'ello', 'qué']);
+  // is this 'por' followed by a reason? - 'por su música', 'por ser', 'por eso'
+  const isReason = function (str, terms, i) {
+    const what = terms[i + 2];
+    if (!what || !stative.has(toMasc$1(str))) {
+      return false
+    }
+    return what.tags.has('Possessive') || what.tags.has('Infinitive') || reasons.has(what.normal)
+  };
+
+  // jobs that are an adjective, too - 'un informe médico', but 'mi mujer es médica'
+  const jobs = new Set('médico,químico,físico,músico,técnico,político,mecánico,matemático,informático,científico,crítico,farmacéutico,académico,diplomático,clínico,óptico,estadístico,lingüista,botánico,electrónico'.split(','));
+  // someone that has a job - 'mi [mujer] es', '[ella] es'
+  const someone = new Set('mujer,marido,esposo,esposa,padre,madre,hijo,hija,hermano,hermana,abuelo,abuela,tío,tía,primo,prima,novio,novia,amigo,amiga,vecino,vecina,hombre,señor,señora,chico,chica,jefe,jefa,nieto,nieta,sobrino,sobrina,suegro,suegra,cuñado,cuñada,pareja,compañero,compañera'.split(','));
+  const they = /^(yo|tú|él|ella|usted|nosotr[oa]s|vosotr[oa]s|ell[oa]s|ustedes)$/;
+  const isSer = /^(soy|eres|es|somos|sois|son|era|eras|éramos|erais|eran|fu[ei]|fuiste|fuimos|fueron|ser[áé]|serán|sea|seas|sean)$/;
+
+  // 'su mujer es [médica]' - a job, said of a person, is the thing that they are
+  const copulaJob = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    view.docs.forEach((terms) => {
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        const str = term.normal;
+        if (!term.tags.has('Adjective') || !jobs.has(toMasc$1(str.replace(/os$/, 'o'))) || !isSer.test(terms[i - 1].normal)) {
+          continue
+        }
+        // 'es médica' - but 'es médico el informe', 'es técnico superior'
+        const next = /[,;:.!?]/.test(term.post || '') ? undefined : terms[i + 1];
+        if (next && (next.tags.has('Noun') || next.tags.has('Determiner') || next.tags.has('Adjective'))) {
+          continue
+        }
+        // who is it? - 'ella', 'Marta', 'mi mujer' or 'mis hermanos' - and 'soy' or 'eres' is always someone
+        const who = terms[i - 2];
+        const isMe = /^(soy|eres|somos|sois)$/.test(terms[i - 1].normal);
+        const isPerson = Boolean(who) && (they.test(who.normal) || who.tags.has('ProperNoun') || someone.has(who.normal.replace(/s$/, '')));
+        // 'el problema es político', and a lone 'es político' may be either
+        if (!isMe && !isPerson) {
+          continue
+        }
+        term.tags.clear();
+        setTag([term], /s$/.test(str) ? ['Noun', 'Plural'] : 'Noun', world, false, 'copula-job');
+      }
+    });
+  };
+
+  // a participle after 'estar' is a state, not an action - 'está roto', 'están abiertas', 'parece cansada'
+  // 'ha comido' and the passive 'fue construida por' stay verbs
+  const copulaParticiple = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    const lexicon = world.model.one.lexicon;
+    const isPerfecto = (str) => lexicon[str] === 'Perfecto';
+    const isVerb = (inf) => lexicon.hasOwnProperty(inf) && [].concat(lexicon[inf]).includes('Infinitive');
+    view.docs.forEach((terms) => {
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        const tags = term.tags;
+        const str = term.normal;
+        if (/\p{Lu}/u.test(term.text) || !looksParticiple$1.test(str)) {
+          continue
+        }
+        // 'es amado por todos' - an adjective that is the participle of a verb, with someone who does it
+        if (tags.has('Adjective')) {
+          const by = terms[i + 1];
+          const be = terms[i - 1];
+          const isBe = be.tags.has('Copula') && !isEstar.test(be.normal);
+          if (isBe && by && by.normal === 'por' && toInfinitives(str).some(isVerb) && !isReason(str, terms, i)) {
+            tags.clear();
+            setTag([term], ['Verb', 'Perfecto'], world, false, 'copula-passive');
+          }
+          continue
+        }
+        // is it a participle, or the feminine or plural of one?
+        const known = isPerfecto(str) || (lexicon[str] === undefined && isPerfecto(toMasc$1(str)));
+        // 'hinchada' - a word we don't know, that the suffix-guesser made a noun
+        const guessed = lexicon[str] === undefined && lexicon[toMasc$1(str)] === undefined && /[aií]d[oa]s?$/.test(str) && tags.has('Noun');
+        if (!known && !guessed) {
+          continue
+        }
+        // look back over 'muy', 'tan', 'bastante'
+        let n = i - 1;
+        while (n > 0 && terms[n].tags.has('Adverb')) {
+          n -= 1;
+        }
+        const verb = terms[n];
+        const v = verb.normal;
+        const isCopula = verb.tags.has('Copula');
+        if (!isCopula && !isParecer.test(v)) {
+          continue
+        }
+        const next = terms[i + 1];
+        // 'es comida italiana', 'son entradas'
+        if (!isEstar.test(v) && things$1.has(str.replace(/s$/, ''))) {
+          continue
+        }
+        // the passive voice - 'fue construida', 'es amado por todos'
+        const hasAgent = Boolean(next) && next.normal === 'por' && !isReason(str, terms, i);
+        const isPassive = isCopula && !isEstar.test(v) && (!describes$1.has(v) || hasAgent);
+        const isPlural = str.endsWith('s');
+        const isFemale = /as?$/.test(str);
+        tags.clear();
+        if (isPassive) {
+          setTag([term], ['Verb', 'Perfecto'], world, false, 'copula-passive');
+          continue
+        }
+        const out = ['Adjective', isPlural ? 'PluralAdjective' : 'SingularAdjective', isFemale ? 'FemaleAdjective' : 'MaleAdjective'];
+        setTag([term], out, world, false, 'copula-participle');
+      }
+    });
+  };
+
+  // 'mañana' is the morning after an article, and tomorrow otherwise - 'la mañana', 'vuelvo mañana'
+  const tagTomorrow = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    view.docs.forEach((terms) => {
+      for (let i = 0; i < terms.length; i += 1) {
+        const term = terms[i];
+        if (term.normal !== 'mañana' || term.tags.has('Date')) {
+          continue
+        }
+        const prev = terms[i - 1];
+        if (prev && (prev.tags.has('Determiner') || prev.tags.has('Adjective') || prev.tags.has('Value'))) {
+          continue
+        }
+        term.tags.clear();
+        setTag([term], 'Date', world, false, 'tomorrow');
+      }
+    });
+  };
+
+  // number-words that are known by their neighbours
+  //  - 'un' and 'una' are articles, and are a number only inside of one - 'un millón', 'ciento un',
+  //    'treinta y una' - or before a unit - 'un euro', 'un km', 'un por ciento'
+  //  - 'y' joins a ten to a one - 'treinta y dos' - but 'tres y cuatro' are two numbers
+  const tens = /^(treinta|cuarenta|cincuenta|sesenta|setenta|ochenta|noventa)$/;
+  const ones = /^(un[oa]?|dos|tres|cuatro|cinco|seis|siete|ocho|nueve)$/;
+  const isOne = /^una?$/;
+  const isBig$1 = /^[mb]ill[oó]n(es)?$/;
+  // 'ciento un', 'mil una'
+  const beforeOne = /ient[oa]s?$|^cien$|^mil$|ll[oó]n(es)?$/;
+  // 'tres cuartos'
+  const parts = /^(medios|tercios|cuartos|quintos|sextos|séptimos|octavos|novenos|décimos|centésimos|milésimos)$/;
+  const isHalf = /^medi[oa]$/;
+
+  const cardinal = ['Cardinal', 'TextValue'];
+  const fraction = ['Fraction', 'TextValue'];
+  const has$2 = (term, tag) => Boolean(term) && term.tags.has(tag);
+  const isText = term => has$2(term, 'TextValue') && has$2(term, 'Cardinal');
+
+  const tagNumbers = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    // 'euros', 'pesos'
+    const money = new Set(world.model.two.europeanNumbers.currencies);
+    const isCurrency = term => has$2(term, 'Currency') || (Boolean(term) && money.has(term.normal));
+    view.docs.forEach(terms => {
+      // are these two words side-by-side?
+      const joins = i => Boolean(terms[i] && terms[i + 1]) && !/\S/.test(terms[i].post + terms[i + 1].pre);
+      // start again - an article, noun or adjective is now a number
+      const tag = function (i, tags, reason) {
+        if (terms[i].frozen !== true) {
+          terms[i].tags.clear();
+          setTag([terms[i]], tags, world, false, reason);
+        }
+      };
+      // tag the whole number, before this word
+      const tagBefore = function (i, str, reason) {
+        for (let n = i - 1; n >= 0 && joins(n) && has$2(terms[n], 'Value'); n -= 1) {
+          setTag([terms[n]], str, world, false, reason);
+        }
+      };
+      const str = i => (terms[i] ? terms[i].normal : '');
+      // does a number begin here?
+      const isNumber = i => has$2(terms[i], 'Value') || (isOne.test(str(i)) && joins(i) && isBig$1.test(str(i + 1)));
+      for (let i = 0; i < terms.length; i += 1) {
+        const term = terms[i];
+        const w = term.normal;
+        const before = joins(i - 1);
+        const after = joins(i);
+        if (isOne.test(w)) {
+          // 'un millón', 'un euro', 'un por ciento'
+          let found = after && (isBig$1.test(str(i + 1)) || isCurrency(terms[i + 1]) || has$2(terms[i + 1], 'Unit'));
+          found = found || (after && joins(i + 1) && str(i + 1) === 'por' && str(i + 2) === 'ciento');
+          // 'un medio', 'un tercio' - but 'un medio de transporte'
+          const isMeans = str(i + 1) === 'medio' && joins(i + 1) && str(i + 2) === 'de';
+          if (after && /^(medio|tercio)$/.test(str(i + 1)) && !isMeans) {
+            found = true;
+            tag(i + 1, fraction, 'un-tercio');
+          }
+          // 'ciento un', 'treinta y una'
+          found = found || (before && has$2(terms[i - 1], 'TextValue') && (beforeOne.test(str(i - 1)) || str(i - 1) === 'y'));
+          if (found) {
+            tag(i, cardinal, 'un-number');
+          }
+        } else if (w === 'y') {
+          if (before && after && isText(terms[i - 1])) {
+            if (tens.test(str(i - 1)) && ones.test(str(i + 1))) {
+              tag(i, 'TextValue', 'treinta-y-dos');
+            } else if (isHalf.test(str(i + 1))) {
+              // 'dos y medio'
+              tag(i, 'TextValue', 'dos-y-medio');
+              tag(i + 1, fraction, 'dos-y-medio');
+            }
+          }
+        } else if (w === 'menos') {
+          // 'menos cinco', but 'tres menos dos'
+          if (after && isNumber(i + 1) && !has$2(terms[i + 1], 'Ordinal') && !has$2(terms[i - 1], 'Value')) {
+            tag(i, 'TextValue', 'menos-cinco');
+          }
+        } else if (w === 'coma') {
+          // 'tres coma cinco'
+          if (before && after && isText(terms[i - 1]) && isText(terms[i + 1])) {
+            tag(i, 'TextValue', 'tres-coma-cinco');
+          }
+        } else if (w === 'por' && after && /^cien(to)?$/.test(str(i + 1)) && before && has$2(terms[i - 1], 'Value')) {
+          // 'cinco por ciento'
+          tagBefore(i, 'Percent', 'por-ciento');
+          tag(i, 'Unit', 'por-ciento');
+          tag(i + 1, 'Unit', 'por-ciento');
+          i += 1;
+        } else if (isCurrency(term) && before && has$2(terms[i - 1], 'Value')) {
+          // 'un euro'
+          tagBefore(i, 'Money', 'value-currency');
+          setTag([term], 'Currency', world, false, 'value-currency');
+        } else if (parts.test(w)) {
+          if (before && isText(terms[i - 1])) {
+            tag(i, fraction, 'tres-cuartos');
+          }
+        } else if (isHalf.test(w) && !has$2(term, 'Fraction')) {
+          // 'medio millón', 'medio litro', or the word by itself
+          if (terms.length === 1 || (after && (isBig$1.test(str(i + 1)) || has$2(terms[i + 1], 'Unit')))) {
+            tag(i, fraction, 'medio');
+          }
+        }
+      }
+    });
+  };
+
+  // the lexicon learns its words one at a time, so a word that is two things gets one tag -
+  //  'médico' is an adjective, 'empleo' is a verb, 'cierra' is a name, 'pesada' is nothing.
+  // here, the words around it choose the tag.
+
+  // adjectives that go before their noun - 'un buen sueldo', 'una nueva idea'
+  const prenominal = new Set(
+    'buen,buena,buenos,buenas,mal,mala,malos,malas,gran,grandes,nuevo,nueva,nuevos,nuevas,viejo,vieja,viejos,viejas,pequeño,pequeña,pequeños,pequeñas,primer,tercer,último,última,últimos,últimas,único,única,mejor,mejores,peor,peores,mayor,mayores,menor,menores,mismo,misma,mismos,mismas,propio,propia,propios,propias,cierto,cierta,ciertos,ciertas,joven,jóvenes,antiguo,antigua,antiguos,antiguas,simple,simples,pobre,pobres,largo,larga,largos,largas,breve,breves,bello,bella,hermoso,hermosa,próximo,próxima,próximos,próximas,supuesto,supuesta,famoso,famosa,famosos,famosas,enorme,enormes,diferentes,diversos,diversas,numerosos,numerosas,varios,varias'.split(',')
+  );
+  // determiners that are a pronoun as often - 'todos contentos', 'ambos altos'
+  const loose = new Set(['todo', 'toda', 'todos', 'todas', 'ambos', 'ambas', 'lo']);
+  // 'los veo felices' - the adjective is about them
+  const pluralClitics = new Set(['los', 'las', 'nos', 'os', 'les']);
+  // participles that are things, more often - 'hora punta', 'la zona entrada'
+  const things = new Set('comida,bebida,entrada,salida,llegada,herida,mirada,medida,partida,caída,subida,bajada,jugada,llamada,parada'.split(','));
+  // things that you have, or that it makes - 'hace frío', 'tengo sueño', 'ten cuidado'
+  const sensations = new Set('frío,calor,cuidado,miedo,sueño,daño,fresco'.split(','));
+  const sensationVerbs = new Set('tener,hacer,dar,sentir,pasar'.split(','));
+  // a language is a thing - 'habla español', 'en inglés'
+  const languages = new Set('español,castellano,inglés,francés,alemán,italiano,portugués,chino,japonés,ruso,árabe,catalán,griego,latín,coreano,holandés,sueco,polaco,turco,hebreo'.split(','));
+  const languageVerbs = new Set('hablar,aprender,estudiar,entender,enseñar,saber,escribir,leer,traducir'.split(','));
+  // short commands, that the verb-lookup does not know
+  const commands = { ten: 'tener', tened: 'tener', haz: 'hacer', da: 'dar', dad: 'dar' };
+  // the few nouns that are a form of an '-er' or '-ir' verb - 'toma parte', 'pide recibo'
+  const erNouns = new Set('parte,partes,recibo,recibos,vista,vistas,vuelta,vueltas,salida,salidas,subida,subidas,bebida,bebidas,comida,comidas,medida,medidas,sorbo,sorbos,debe'.split(','));
+  const wishes = /^(esper|rueg|rog|dese|quier|quis|pid|ped|suplic)/;
+  const looksParticiple = /([aií]d|t|ch|s)[oa]s?$/;
+  const nonFinite = ['Infinitive', 'Gerund', 'Perfecto', 'Participle'];
+  // prepositions that lead to a thing, and never to a verb-form - 'de [viaje]', 'con [fuerza]', 'sin [regalo]'
+  // ('según dice', 'hasta llegó' and 'desde hace' do)
+  const nounPreps = new Set('de,con,sin,en,a,para,por,sobre,contra,entre,tras,ante,durante,mediante,hacia,bajo'.split(','));
+  // .. but these verbs do follow one - 'desde hace', 'para hacía', 'por hay'
+  const prepVerbs = new Set('hace,hacía,hizo,hay,había,hubo'.split(','));
+  // words for how much, and the ending of the thing they count - 'mucho [ruido]', 'varios [vestidos]', 'demasiada [fuerza]'
+  const amounts = {};
+  // ('come mucho bebe poco' - so only an '-o', here)
+  'mucho,poco,tanto,demasiado,cuánto,algún,ningún'.split(',').forEach((w) => (amounts[w] = /o$/));
+  'mucha,poca,tanta,demasiada,cuánta,alguna,ninguna'.split(',').forEach((w) => (amounts[w] = /[ae]$/));
+  'muchos,pocos,tantos,demasiados,cuántos,algunos,varios,unos,ambos'.split(',').forEach((w) => (amounts[w] = /[oe]s$/));
+  'muchas,pocas,tantas,demasiadas,cuántas,algunas,varias,unas,ambas'.split(',').forEach((w) => (amounts[w] = /[ae]s$/));
+  // 'el [primer] piso', 'el [tercer] regalo' - these two are only ever before their noun
+  const shortOrdinals = new Set(['primer', 'tercer']);
+  // set-phrases that say how - 'de nuevo', 'en serio', 'por cierto', 'de pequeño'
+  const howPhrases = new Set('nuevo,pronto,repente,inmediato,último,cierto,completo,serio,general,absoluto,particular,especial,concreto,vano,salvo,separado,igual,común,claro,breve,definitiva,total,veras,seguro,fijo,lleno,pleno,sobra,antiguo,joven,pequeño,pequeña,niño,niña,mayor,viejo,vieja,listo,tonto,bueno,malo,raro,interesante'.split(','));
+  // 'algo de [bueno]', 'nada de [particular]'
+  const partitives = new Set('algo,nada,poco,mucho,qué,tiene,tienen,más,menos'.split(','));
+  // words that join two of a kind - 'largas y [vacías]', 'especias y [pescado]'
+  const joins = new Set(['y', 'e', 'o', 'u', 'ni']);
+  // words for how-much, that an adjective follows - 'tan [limpia]', 'muy [seca]'
+  const degrees = new Set('tan,muy,más,menos,bastante,demasiado,realmente,sumamente,extremadamente,totalmente,completamente'.split(','));
+  // .. and these go before a verb as well - 'casi llega', 'poco trabaja'
+  const looseDegrees = new Set('casi,poco,algo,bien'.split(','));
+  // pronouns that go in front of a verb - 'la familia entera [se] reunió'
+  const preVerb = new Set(['se', 'me', 'te', 'nos', 'os', 'le', 'les', 'lo', 'no']);
+  // forms of 'haber', before their participle - 'he [dormido]'
+  const isHaber = /^(he|has|ha|hemos|habéis|han|hab[ií]a(s|n|mos|is)?|habr[áé](s|n|is)?|habremos|habría(s|n|mos|is)?|hub[eo]|hubiste|hubimos|hubieron|haya(s|n|mos)?|hubiera(s|n)?|hubiese(s|n)?|haber|habiendo)$/;
+  // nouns that end like the other gender - 'la mano', 'el día'
+  const oddGender = new Set('mano,manos,foto,fotos,moto,motos,radio,radios,día,días,mapa,mapas,problema,problemas,tema,temas,sistema,sistemas,idioma,idiomas,clima,climas,programa,programas,planeta,planetas,sofá,sofás,poema,poemas,drama,dramas,agua,aula,alma,hambre'.split(','));
+  // endings that describe - 'una colina [empinada]', 'novelas [policíacas]'
+  const describes = /([aií]d[oa]s?|[oó]s[oa]s?|iv[oa]s?|[ií]ac[oa]s?|ales|ares|antes|entes|bles|iles)$/;
+  // the endings of the present-tense, for a verb that we do not know
+  const endings = { first: /o$/, second: /[ae]s$/, third: /[ae]$/, firstPlural: /[aei]mos$/, secondPlural: /[áéí]is$/, thirdPlural: /[ae]n$/ };
+
+  const has$1 = (term, tag) => Boolean(term) && term.tags.has(tag);
+  const hasPunct$1 = (term) => /[,;:.!?]/.test(term.post || '');
+  const isLower = (term) => !/\p{Lu}/u.test(term.text || '');
+  const isFinite$1 = (term) => has$1(term, 'Verb') && !nonFinite.some((tag) => term.tags.has(tag));
+  // a verb with its own meaning - not 'ha', 'puede', 'es'
+  const isFull = (term) => isFinite$1(term) && !has$1(term, 'Auxiliary') && !has$1(term, 'Modal') && !has$1(term, 'Copula');
+  // a form that is also the shape of a noun - 'empleo', 'pregunta', 'apuntes'
+  const isMood = (term) => has$1(term, 'PresentTense') || has$1(term, 'Subjunctive') || has$1(term, 'Imperative');
+  const isDet = (term) => has$1(term, 'Determiner') && !has$1(term, 'Pronoun');
+  const isNoun$1 = (term) => has$1(term, 'Noun') && !has$1(term, 'Pronoun');
+  const isPlural = (str) => /[sx]$/.test(str);
+  const toMasc = (str) => str.replace(/(as|os|a)$/, 'o');
+  // 'el compra' - 'el' and 'un' want an '-o', or an '-e'
+  const mismatch = (det, str) => /^(el|un|este|ese|aquel|algún|ningún)$/.test(det) && /as?$/.test(str);
+  // 'una casa [bonita]', 'los vasos [rotos]' - the same number, and not the other gender
+  const agreesWith = function (noun, str) {
+    if (isPlural(noun) !== isPlural(str)) {
+      return false
+    }
+    if (oddGender.has(noun)) {
+      return true
+    }
+    const a = noun.replace(/s$/, '');
+    const b = str.replace(/s$/, '');
+    return !((/a$/.test(a) && /o$/.test(b)) || (/o$/.test(a) && /a$/.test(b)))
+  };
+
+  const nounPhrase = function (view) {
+    const world = view.world;
+    const { setTag } = world.methods.one;
+    const { looksPlural, transform } = world.methods.two;
+    const lexicon = world.model.one.lexicon;
+    const isVerb = (inf) => lexicon.hasOwnProperty(inf) && [].concat(lexicon[inf]).includes('Infinitive');
+    const isPerfecto = (str) => lexicon.hasOwnProperty(str) && lexicon[str] === 'Perfecto';
+
+    // a form of an adjective that we know - 'rojas', 'cara'
+    const { fromFemale, fromFemalePlural, toSingular } = transform.adjective;
+    const isAdj = (w) => lexicon.hasOwnProperty(w) && lexicon[w] === 'Adjective';
+    const isAdjForm = (w) => isAdj(w) || isAdj(toSingular(w, lexicon)) || (/as?$/.test(w) && isAdj(w.endsWith('s') ? fromFemalePlural(w, lexicon) : fromFemale(w, lexicon)));
+    // 'hacía' -> 'hacer'
+    const rootOf = function (term) {
+      if (term.tags.has('Infinitive')) {
+        return term.normal
+      }
+      const found = transform.verb.lookup(term.normal, { isVerb, known: true });
+      return found ? found.root : commands[term.normal] || null
+    };
+    const toNoun = function (term, reason) {
+      term.tags.clear();
+      setTag([term], looksPlural(term.normal) ? ['Noun', 'Plural'] : 'Noun', world, false, reason);
+    };
+    const toAdjective = function (term, reason) {
+      const str = term.normal;
+      const out = ['Adjective', isPlural(str) ? 'PluralAdjective' : 'SingularAdjective'];
+      if (/[oa]s?$/.test(str)) {
+        out.push(/as?$/.test(str) ? 'FemaleAdjective' : 'MaleAdjective');
+      }
+      term.tags.clear();
+      setTag([term], out, world, false, reason);
+    };
+
+    view.docs.forEach((terms) => {
+      // the word after this one, in the same clause
+      const after = (i) => (hasPunct$1(terms[i]) ? undefined : terms[i + 1]);
+      const before = (i) => (i > 0 && !hasPunct$1(terms[i - 1]) ? terms[i - 1] : undefined);
+
+      // is there a form of 'haber', earlier in this clause? - 'he comido carne y [bebido] vino'
+      const hasHaber = function (i) {
+        for (let n = i - 1; n >= 0 && !hasPunct$1(terms[n]); n -= 1) {
+          if (isHaber.test(terms[n].normal)) {
+            return true
+          }
+        }
+        return false
+      };
+      // 0. a verb-form after a preposition, a number, or an amount - where a verb can not go
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        const str = term.normal;
+        const prev = before(i);
+        if (!prev || !has$1(term, 'Verb') || !isLower(term) || term.implicit !== undefined) {
+          continue
+        }
+        // 'he [dormido] poco' - a participle after 'haber' is always the verb
+        if (has$1(term, 'Auxiliary') || has$1(term, 'Copula') || has$1(term, 'Modal') || has$1(term, 'Gerund') || prepVerbs.has(str)) {
+          continue
+        }
+        const isPart = has$1(term, 'Perfecto');
+        const isForm = isMood(term) || isPart;
+        const next = after(i);
+        // 'cinco [cuadernos]', 'dos [vasos]' - but 'a las tres comes'
+        if (has$1(prev, 'Cardinal') && /s$/.test(str) && !/(mos|[aeiáéí]is)$/.test(str)) {
+          const isTime = i > 2 && /^las?$/.test(terms[i - 2].normal) && terms[i - 3].normal === 'a';
+          if (!isTime) {
+            toNoun(term, 'number-noun');
+            continue
+          }
+        }
+        if (!isForm || has$1(term, 'Infinitive') || has$1(term, 'Reflexive') || /(n|mos|is)$/.test(str)) {
+          continue
+        }
+        // 'el tercer [piso]', 'el segundo [regalo]' - but 'el segundo canta'
+        if (has$1(prev, 'Ordinal') && (shortOrdinals.has(prev.normal) || (/o$/.test(prev.normal) && /o$/.test(str)))) {
+          toNoun(term, 'ordinal-noun');
+          continue
+        }
+        // 'mucho [ruido]', 'varios [vestidos]', 'demasiada [fuerza]'
+        if (amounts.hasOwnProperty(prev.normal) && amounts[prev.normal].test(str) && !hasHaber(i)) {
+          toNoun(term, 'amount-noun');
+          continue
+        }
+        // 'de [viaje]', 'con [fuerza]', 'tarjeta de [embarque]' - a preposition takes a thing, or an infinitive
+        if (has$1(prev, 'Preposition') && nounPreps.has(prev.normal) && prev.implicit === undefined) {
+          // 'se para', 'yo bajo' and 'que entre' are verbs themselves
+          toNoun(term, 'preposition-noun');
+          continue
+        }
+        // 'especias y [pescado] fresco' - one more thing, after 'y'
+        if (isPart && joins.has(prev.normal) && i > 1 && isNoun$1(terms[i - 2]) && !hasPunct$1(terms[i - 2]) && !hasHaber(i) && !has$1(next, 'Preposition')) {
+          toNoun(term, 'noun-and-noun');
+          continue
+        }
+        // 'la sábana [limpia] huele', 'la familia [entera] se reunió' - a verb comes next, so this one describes
+        if (i > 1 && isNoun$1(prev) && !has$1(prev, 'ProperNoun') && has$1(term, 'PresentTense') && has$1(term, 'ThirdPerson') && isAdjForm(str) && agreesWith(prev.normal, str)) {
+          let n = i + 1;
+          while (terms[n] && preVerb.has(terms[n].normal) && !hasPunct$1(terms[n - 1])) {
+            n += 1;
+          }
+          const verb = hasPunct$1(terms[n - 1]) ? undefined : terms[n];
+          if (isFinite$1(verb) && !has$1(verb, 'SecondPerson') && isLower(verb)) {
+            toAdjective(term, 'noun-adjective-verb');
+            continue
+          }
+        }
+      }
+
+      // 1. a verb-form, where only a noun can go
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        const str = term.normal;
+        if (!isFull(term) || !isMood(term) || !isLower(term) || /(n|mos|is)$/.test(str)) {
+          continue
+        }
+        const prev = before(i);
+        // 'un nuevo [empleo]', 'una buena [pregunta]' - but 'el rico compra casas'
+        if (has$1(prev, 'Adjective') && i > 1 && isDet(terms[i - 2]) && !loose.has(terms[i - 2].normal)) {
+          const det = terms[i - 2].implicit || terms[i - 2].normal;
+          const lead = before(i - 2);
+          // is it the object of something? - 'busca un nuevo empleo', 'con una buena idea'
+          const isObject = isFinite$1(lead) || has$1(lead, 'Preposition');
+          const agrees = isPlural(det) === isPlural(str) && !mismatch(det, str);
+          // 'la pequeña cocina está limpia' - but 'la rica compra casas'
+          const follow = after(i);
+          const hasVerb = has$1(follow, 'Copula') || has$1(follow, 'Auxiliary') || (isFinite$1(follow) && !has$1(follow, 'SecondPerson'));
+          if (agrees && (isObject || prenominal.has(prev.normal) || hasVerb)) {
+            toNoun(term, 'det-adj-noun');
+            continue
+          }
+        }
+        // 'toma [apuntes]', 'busca [trabajo]', 'pide [ayuda]' - two verbs in a row have nothing between them
+        // (but a wish can drop its 'que', before a subjunctive - 'espero tengas suerte')
+        const isWish = wishes.test(prev ? prev.normal : '') && !has$1(term, 'PresentTense');
+        if (isFull(prev) && !has$1(prev, 'Imperative') && !isWish && (has$1(term, 'PresentTense') || isPlural(str))) {
+          // a dropped 'que' - 'creo [viene] mañana', 'dice [tiene] hambre'
+          // the nouns are forms of an '-ar' verb - 'trabajo', 'compra', 'apuntes' - and '-er' and '-ir' verbs have few
+          const inf = rootOf(term) || '';
+          if (/[eií]r$/.test(inf) && !erNouns.has(str)) {
+            continue
+          }
+          toNoun(term, 'verb-verb-noun');
+        }
+      }
+
+      for (let i = 0; i < terms.length; i += 1) {
+        const term = terms[i];
+        const str = term.normal;
+        const prev = before(i);
+        const next = after(i);
+
+        if (prev && isLower(term) && term.implicit === undefined) {
+          // 'he [dormido] poco', 'había ya [terminado]' - after 'haber', it is the verb
+          if (/[aií]do$|[tsc]h?o$/.test(str) && !isFinite$1(term) && !has$1(term, 'Infinitive') && (has$1(term, 'Adjective') || has$1(term, 'Noun') || has$1(term, 'Perfecto'))) {
+            let n = i - 1;
+            while (n > 0 && (has$1(terms[n], 'Adverb') || has$1(terms[n], 'Negative')) && !hasPunct$1(terms[n])) {
+              n -= 1;
+            }
+            const aux = terms[n];
+            const known = isPerfecto(str) || has$1(term, 'Adjective') || /[aií]do$/.test(str);
+            if (known && !has$1(term, 'Perfecto') && !hasPunct$1(aux) && isHaber.test(aux.normal) && has$1(aux, 'Verb') && !isDet(prev)) {
+              term.tags.clear();
+              setTag([term], ['Verb', 'Perfecto'], world, false, 'haber-participle');
+              continue
+            }
+          }
+          // 'el pan recién [horneado]', 'un bebé recién [nacido]' - 'recién' is only before a participle
+          if (prev.normal === 'recién' && looksParticiple.test(str) && !has$1(term, 'Adjective')) {
+            toAdjective(term, 'recién-participle');
+            continue
+          }
+        }
+
+        // 2. 'el banco [cierra] a mediodía' - a name has a capital letter
+        if ((has$1(term, 'FirstName') || has$1(term, 'LastName')) && isLower(term) && term.implicit === undefined && str.length > 2) {
+          const found = transform.verb.lookup(str, { isVerb, known: true, tenses: Object.keys(tenses) });
+          const hit = found ? found.hits.find((o) => o.person === 'third') || found.hits[0] : null;
+          if (hit) {
+            term.tags.clear();
+            setTag([term], ['Verb', tenses[hit.tense], persons$1[hit.person]], world, false, 'lowercase-name-verb');
+            continue
+          }
+          // 'las flores [rojas]'
+          if (isNoun$1(prev) && isAdjForm(str)) {
+            toAdjective(term, 'lowercase-name-adjective');
+            continue
+          }
+        }
+
+        // 3. 'él [aparca] su coche' - a word that we do not know, between a subject and its object
+        if (prev && next && subjects$1.hasOwnProperty(prev.normal) && isNoun$1(term) && isLower(term) && !lexicon.hasOwnProperty(str)) {
+          const person = subjects$1[prev.normal];
+          // 'ella [aparca] en la calle' - but a noun has its 'de' - 'ella, madre de dos hijos'
+          const isObject = isDet(next) || (has$1(next, 'Preposition') && !/^del?$/.test(next.normal)) || has$1(next, 'Value');
+          if (isObject && endings[person].test(str) && !has$1(term, 'Date')) {
+            term.tags.clear();
+            setTag([term], ['Verb', 'PresentTense', persons$1[person]], world, false, 'subject-unknown-verb');
+            continue
+          }
+        }
+
+        if (!isLower(term)) {
+          continue
+        }
+
+        // 3b. 'el panadero [hornea] pan' - a word that we do not know, between a noun-phrase and its object
+        if (isNoun$1(prev) && next && i >= 2 && isNoun$1(term) && !lexicon.hasOwnProperty(str) && isDet(terms[i - 2]) && !hasPunct$1(terms[i - 2])) {
+          const lead = before(i - 2);
+          const isStart = !lead || has$1(lead, 'Conjunction') || has$1(lead, 'Date') || has$1(lead, 'Adverb');
+          // 'los niños [pintan]', 'el niño [pinta]'
+          const ending = isPlural(prev.normal) ? endings.thirdPlural : endings.third;
+          const isObject = isDet(next) || (isNoun$1(next) && !has$1(next, 'Pronoun')) || has$1(next, 'Value');
+          const hasVerb = terms.some((t) => isFinite$1(t) || has$1(t, 'Infinitive'));
+          if (isStart && isObject && !hasVerb && ending.test(str) && !/(ción|sión|dad|tad|aje|ista|ura|eza|ancia|encia|ería|mente)s?$/.test(str)) {
+            term.tags.clear();
+            setTag([term], ['Verb', 'PresentTense', isPlural(prev.normal) ? 'ThirdPersonPlural' : 'ThirdPerson'], world, false, 'noun-unknown-verb');
+            continue
+          }
+        }
+
+        // 3c. 'cerezas [maduras]', 'una botella [vacía]' - a verb-form that is the form of an adjective, too
+        if (isNoun$1(prev) && !has$1(prev, 'Pronoun') && !has$1(prev, 'ProperNoun') && isFull(term) && has$1(term, 'PresentTense') && isAdjForm(str)) {
+          // 'las cosas [claras]' - a 'tú' verb has no plural before it
+          const isPair = isPlural(prev.normal) && has$1(term, 'SecondPerson');
+          // 'quiero agua [limpia]' - there is a verb already, and nothing for this one to do
+          let done = false;
+          for (let n = i - 1; n >= 0 && !hasPunct$1(terms[n]) && !has$1(terms[n], 'Conjunction'); n -= 1) {
+            done = done || isFinite$1(terms[n]);
+          }
+          const isLast = !next || has$1(next, 'Conjunction') || has$1(next, 'Preposition');
+          const agrees = !isPlural(prev.normal) && !isPlural(str) && /a$/.test(prev.normal) === /a$/.test(str);
+          if (isPair || (done && isLast && agrees)) {
+            toAdjective(term, 'noun-verb-adjective');
+            continue
+          }
+        }
+        // 3c2. 'una playa tan [limpia]', 'muy [seca]' - a word for how-much, before the form of an adjective
+        // ('menos [cara]' is a thing, in the lexicon - but 'hace más [frío]' is one)
+        const isNamed = isNoun$1(term) && (!has$1(term, 'ProperNoun') || /^[a-zñáéíóú]/.test(term.text)) && degrees.has(prev?.normal) && !sensations.has(str);
+        if (prev && ((isFull(term) && has$1(term, 'PresentTense')) || isNamed) && isAdjForm(str) && (degrees.has(prev.normal) || looseDegrees.has(prev.normal))) {
+          const before2 = before(i - 1);
+          // 'más [limpia] la casa' - a verb has its own things after it
+          const isLast = !next || has$1(next, 'Conjunction') || has$1(next, 'Preposition');
+          // 'él casi [limpia]' - these ones go before a verb, too
+          const isSure = degrees.has(prev.normal) || (before2 && ((isNoun$1(before2) && !has$1(before2, 'Pronoun')) || has$1(before2, 'Verb')));
+          // 'ella más [limpia] y ordena' - a subject wants its verb
+          const hasSubject = before2 && has$1(before2, 'Pronoun') && subjects$1.hasOwnProperty(before2.normal);
+          if (isLast && isSure && !hasSubject) {
+            toAdjective(term, 'degree-adjective');
+            continue
+          }
+        }
+        // 3d. 'largas y [vacías]', 'tan limpia y [vacía]' - one more adjective, after 'y'
+        if (prev && joins.has(prev.normal) && i > 1 && has$1(terms[i - 2], 'Adjective') && !hasPunct$1(terms[i - 2]) && isFull(term) && has$1(term, 'PresentTense') && isAdjForm(str)) {
+          const first = terms[i - 2].normal;
+          // 'es alta y [canta] bien' - a verb has its own things after it
+          const isLast = !next || has$1(next, 'Preposition') || has$1(next, 'Conjunction');
+          if (isLast && isPlural(first) === isPlural(str) && agreesWith(first, str)) {
+            toAdjective(term, 'adjective-and-adjective');
+            continue
+          }
+        }
+        // 3e. 'el cocinero joven [corta] las verduras' - a form of an adjective, that is the only verb this clause could have
+        if (has$1(term, 'Adjective') && !has$1(term, 'Value') && next && i > 1 && (isDet(next) || has$1(next, 'Possessive')) && !loose.has(next.normal)) {
+          // 'el cocinero [corta]', 'el cocinero joven [corta]'
+          let subject = isNoun$1(prev) ? prev : null;
+          if (!subject && has$1(prev, 'Adjective') && isNoun$1(before(i - 1))) {
+            subject = terms[i - 2];
+          }
+          const hasVerb = terms.some((t) => isFinite$1(t) || has$1(t, 'Infinitive') || has$1(t, 'Gerund'));
+          if (subject && !has$1(subject, 'ProperNoun') && !hasVerb && isDet(terms[terms.indexOf(subject) - 1])) {
+            const found = transform.verb.lookup(str, { isVerb, known: true, tenses: ['present'] });
+            const want = isPlural(subject.normal) ? 'thirdPlural' : 'third';
+            if (found && found.hits.some((o) => o.person === want)) {
+              term.tags.clear();
+              setTag([term], ['Verb', 'PresentTense', persons$1[want]], world, false, 'noun-adjective-verb');
+              continue
+            }
+          }
+        }
+        // 3f. 'añade azúcar y [mezcla] la masa' - one more command, after 'y'
+        if (prev && joins.has(prev.normal) && isNoun$1(term) && next && (isDet(next) || has$1(next, 'Possessive')) && isFull(terms[0]) && !has$1(terms[0], 'PastTense')) {
+          const lead = terms[0];
+          const hasSubject = terms.slice(0, i).some((t) => has$1(t, 'Pronoun') && subjects$1.hasOwnProperty(t.normal));
+          const found = hasSubject ? null : transform.verb.lookup(str, { isVerb, known: true, tenses: ['present'] });
+          // 'compra pan y [corta] el queso' - the same person as the first one
+          const person = ['third', 'second', 'first', 'firstPlural', 'thirdPlural'].find((p) => has$1(lead, persons$1[p]));
+          const isOne = (t) => isFinite$1(t) && t !== lead;
+          if (found && person && found.hits.some((o) => o.person === person) && !terms.slice(i + 1).some(isOne) && !terms.slice(1, i).some(isOne)) {
+            term.tags.clear();
+            setTag([term], ['Verb', 'PresentTense', persons$1[person]], world, false, 'verb-and-verb');
+            continue
+          }
+        }
+
+        // 'hace [frío]', 'habla muy bien [español]', 'estudia [derecho]' - a noun, after the verb that takes it
+        const isLanguage = languages.has(str) || str === 'derecho';
+        if ((sensations.has(str) || isLanguage) && !isNoun$1(term) && !isNoun$1(next)) {
+          let n = i - 1;
+          while (n > 0 && has$1(terms[n], 'Adverb') && !hasPunct$1(terms[n])) {
+            n -= 1;
+          }
+          const verb = n >= 0 && !hasPunct$1(terms[n]) ? terms[n] : undefined;
+          const inf = has$1(verb, 'Verb') ? rootOf(verb) : null;
+          let takes = languageVerbs.has(inf);
+          if (sensations.has(str)) {
+            takes = sensationVerbs.has(inf);
+          } else if (str === 'derecho') {
+            takes = inf === 'estudiar';
+          }
+          if (takes || (languages.has(str) && verb && verb.normal === 'en')) {
+            toNoun(term, 'verb-thing');
+            continue
+          }
+        }
+
+        // 4. 'el brazo [roto]', 'una maleta [pesada]', 'el año [pasado]' - a participle that describes its noun
+        if (isNoun$1(prev) && !has$1(prev, 'ProperNoun') && looksParticiple.test(str) && !has$1(term, 'Adjective') && !things.has(str.replace(/s$/, ''))) {
+          // the lexicon has 'pesado', and a suffix guessed at 'pesadas'
+          const isForm = (isNoun$1(term) || has$1(term, 'Verb')) && !lexicon.hasOwnProperty(str) && isPerfecto(toMasc(str));
+          const known = (has$1(term, 'Perfecto') && isPerfecto(str)) || isForm;
+          // 'tres casas pintadas' - not 'las casas pintado'
+          if (known && isPlural(prev.normal) === isPlural(str)) {
+            toAdjective(term, 'noun-participle');
+            continue
+          }
+        }
+        // 4b. 'una colina [empinada]', 'novelas [policíacas]' - a word that we do not know, that agrees with its noun
+        if (isNoun$1(prev) && !has$1(prev, 'ProperNoun') && !has$1(prev, 'Date') && isNoun$1(term) && !has$1(term, 'ProperNoun') && term.implicit === undefined) {
+          const unknown = !lexicon.hasOwnProperty(str) && !lexicon.hasOwnProperty(toMasc(str)) && !lexicon.hasOwnProperty(str.replace(/e?s$/, ''));
+          // 'casas [soleadas]' - two plurals with one ending are a noun, and what it is like
+          const isPair = isPlural(str) && isPlural(prev.normal) && /[ao]s$/.test(str) && str.slice(-2) === prev.normal.slice(-2);
+          const isThing = things.has(str.replace(/s$/, '')) || /(ción|sión|dad|tad|aje|ista|ura|eza|ancia|encia|ería)s?$/.test(str);
+          if (unknown && !isThing && agreesWith(prev.normal, str) && (describes.test(str) || isPair) && !isNoun$1(next)) {
+            toAdjective(term, 'noun-unknown-adjective');
+            continue
+          }
+        }
+
+        if (!has$1(term, 'Adjective') || has$1(term, 'Value')) {
+          continue
+        }
+
+        // 5. 'vende [seguros]', 'tienes [hermanos]' - a plural can not describe the one who does it
+        const isSingular = has$1(prev, 'FirstPerson') || has$1(prev, 'SecondPerson') || has$1(prev, 'ThirdPerson');
+        // 'instaló [cables] nuevos en' - but 'tiene grandes amigos'
+        const describesNext = has$1(next, 'Adjective') && (prenominal.has(str) || isNoun$1(after(i + 1)) || has$1(after(i + 1), 'Adjective'));
+        if (isFull(prev) && isSingular && has$1(term, 'PluralAdjective') && !isNoun$1(next) && !describesNext) {
+          const lead = before(i - 1);
+          if (!(lead && pluralClitics.has(lead.normal))) {
+            toNoun(term, 'verb-plural-noun');
+            continue
+          }
+        }
+
+        // 6. 'el [médico] llega', 'mi [hermano]', 'dos [amigos]' - with nothing after it to describe
+        let isLead = (isDet(prev) && !loose.has(prev.normal)) || (has$1(prev, 'Cardinal') && isPlural(str));
+        // 'la [lavadora] rota', 'un [crédito] abierto' - the second word is the one that describes
+        if (isLead && isNoun$1(next) && isLower(next) && !prenominal.has(str) && lexicon[next.normal] !== 'Noun' && !isNoun$1(after(i + 1))) {
+          const word = next.normal;
+          if (isAdjForm(word) || (!lexicon.hasOwnProperty(word) && isPerfecto(toMasc(word)) && !things.has(word.replace(/s$/, '')))) {
+            toNoun(term, 'det-noun-adj');
+            toAdjective(next, 'det-noun-adj');
+            continue
+          }
+        }
+        // 'un examen de [química]', 'juguetes de [plástico]' - a preposition wants a thing - but 'de nuevo', 'algo de bueno'
+        if (!isLead && has$1(prev, 'Preposition') && /^(de|con|sin)$/.test(prev.normal) && prev.implicit === undefined && !howPhrases.has(str) && !prenominal.has(str)) {
+          const lead = before(i - 1);
+          isLead = !(lead && (partitives.has(lead.normal) || has$1(lead, 'Copula') || has$1(lead, 'Adjective')));
+        }
+        if (!isLead || isNoun$1(next)) {
+          continue
+        }
+        if (has$1(next, 'Adjective') && !has$1(next, 'Value')) {
+          // 'el pequeño gran [hombre]'
+          const third = after(i + 1);
+          if (isNoun$1(third) || has$1(third, 'Adjective')) {
+            continue
+          }
+          // 'un gran [amigo]' - but 'un [edificio] alto'
+          if (prenominal.has(str)) {
+            toNoun(next, 'det-adj-noun');
+            continue
+          }
+        }
+        toNoun(term, 'det-noun');
+      }
+    });
+  };
+
+  // words that compare two things - 'más libros que yo', 'el mismo coche que tú'
+  const compares = new Set('más,menos,tan,tanto,tanta,tantos,tantas,mismo,misma,mismos,mismas,igual,iguales,mejor,mejores,peor,peores,mayor,mayores,menor,menores,otro,otra,otros,otras'.split(','));
+  // nouns that take a whole statement - 'es una lástima que', 'el hecho de que', 'cada vez que'
+  const statements = new Set('lástima,pena,verdad,suerte,hora,vez,veces,caso,forma,manera,modo,condición,hecho,impresión,sensación,duda,miedo,esperanza,posibilidad,señal,ganas,cuenta,cuidado,gracias'.split(','));
+  // verbs that tell someone something - 'dice a su madre que viene'
+  const tells = /^(di[cgj]|dir[áéí]|dec[ií]|cuent|cont[aóé]|explic|promet|avis|record|recuerd|asegur|jur|confes|anunci|inform|coment|adviert|advirt|advert|pid|ped[ií]|rueg|rog|escrib|contest|respond|repit|repet|grit|indic|garantiz)/;
+  const theOnes = new Set(['el', 'la', 'los', 'las', 'lo']);
+
+  // 'el postre [que] preparó', 'un pueblo antiguo [que] está lejos' - after a thing, 'que' stands for that thing
+  // 'dice que viene', 'más alto que yo' and 'tengo que ir' are still conjunctions
+  const relativeQue = function (view) {
+    const world = view.world;
+    const { setTag } = world.methods.one;
+    view.docs.forEach((terms) => {
+      for (let i = 1; i < terms.length - 1; i += 1) {
+        const term = terms[i];
+        if (term.normal !== 'que' || !has$1(term, 'Conjunction') || hasPunct$1(term)) {
+          continue
+        }
+        const prev = terms[i - 1];
+        // 'el pueblo que', 'el pueblo antiguo que', 'los que vienen'
+        let head = null;
+        if (isNoun$1(prev) && !has$1(prev, 'ProperNoun')) {
+          head = i - 1;
+        } else if (has$1(prev, 'Adjective') && !hasPunct$1(terms[i - 2] || prev) && isNoun$1(terms[i - 2])) {
+          head = i - 2;
+        } else if (theOnes.has(prev.normal) && !hasPunct$1(prev)) {
+          head = i - 1;
+        }
+        if (head === null || statements.has(terms[head].normal)) {
+          continue
+        }
+        // look back over the words of this thing, for the verb that takes it
+        let isRelative = true;
+        for (let n = head; n >= 0; n -= 1) {
+          const t = terms[n];
+          if (n < head && hasPunct$1(t)) {
+            break
+          }
+          // 'tiene más libros que yo'
+          if (compares.has(t.normal)) {
+            isRelative = false;
+            break
+          }
+          if (has$1(t, 'Verb') && !has$1(t, 'Perfecto')) {
+            // 'dijo a su madre que', 'le contó al niño que'
+            const toSomeone = terms.slice(n + 1, head).some((o) => o.normal === 'a' || o.normal === 'al');
+            const clitic = terms[n - 1] ? /^(le|les|me|te|nos|os|se)$/.test(terms[n - 1].normal) : false;
+            if (tells.test(t.normal) && (toSomeone || clitic)) {
+              isRelative = false;
+            }
+            break
+          }
+        }
+        if (isRelative) {
+          term.tags.clear();
+          setTag([term], 'Pronoun', world, false, 'relative-que');
+        }
+      }
+    });
+  };
+
+  // some adjectives are used, unchanged, as an adverb - 'corre rápido', 'habla alto', 'juega mejor'
+  // (the ones that agree with their subject are still adjectives - 'llega cansada', 'viven solos')
+  const adverbial = new Set('rápido,lento,alto,bajo,fuerte,claro,duro,recto,directo,barato,caro,mejor,peor,igual,fatal,genial,hondo,firme,justo,gratis'.split(','));
+  // .. and their diminutives - 'habla bajito', 'ven rapidito'
+  const small = new Set('rapidito,lentito,altito,bajito,fuertecito,clarito,durito,rectito,directito,baratito,carito,mejorcito,igualito,justito'.split(','));
+  // verbs that link a subject to its description - 'parece alto', 'resulta caro'
+  const linking = /^(pare(c[eií]|zc)|result|sal(e|ió|ía|dr)|v[ou][ei]?lv|pon[eg]|pus[oei])/;
+
+  const feels = /^s[ie]{1,2}nt/;
+  const manner = new Set(['mejor', 'peor', 'fatal', 'genial', 'igual']);
+
+  const has = (term, tag) => Boolean(term) && term.tags.has(tag);
+  const hasPunct = (term) => /[,;:.!?]/.test(term.post || '');
+
+  const adjectiveAdverb = function (view) {
+    const world = view.world;
+    const setTag = world.methods.one.setTag;
+    view.docs.forEach((terms) => {
+      for (let i = 1; i < terms.length; i += 1) {
+        const term = terms[i];
+        // 'esperan [bajo] la lluvia' - before an article, it is 'under' - but 'es más bajo el precio'
+        if (term.normal === 'bajo' && term.tags.has('Adjective') && !hasPunct(term) && has(terms[i + 1], 'Determiner')) {
+          let b = i - 1;
+          while (b > 0 && has(terms[b], 'Adverb')) {
+            b -= 1;
+          }
+          if (!has(terms[b], 'Copula') && !has(terms[i + 1], 'Pronoun')) {
+            term.tags.clear();
+            setTag([term], 'Preposition', world, false, 'bajo-la');
+            continue
+          }
+        }
+        const isSmall = small.has(term.normal) && !term.tags.has('Verb');
+        if (!(isSmall || (adverbial.has(term.normal) && term.tags.has('Adjective'))) || /\p{Lu}/u.test(term.text)) {
+          continue
+        }
+        // 'tiene alto nivel', 'un claro ejemplo'
+        const next = hasPunct(term) ? undefined : terms[i + 1];
+        if (has(next, 'Noun') && !has(next, 'Pronoun')) {
+          continue
+        }
+        // look back over 'muy', 'más', 'demasiado'
+        let n = i - 1;
+        while (n > 0 && has(terms[n], 'Adverb') && !hasPunct(terms[n])) {
+          n -= 1;
+        }
+        const verb = terms[n];
+        if (hasPunct(verb) || !has(verb, 'Verb') || has(verb, 'Copula') || has(verb, 'Auxiliary') || linking.test(verb.normal)) {
+          continue
+        }
+        // 'se siente fuerte' is how she is, but 'se siente mejor' is how she feels
+        if (feels.test(verb.normal) && !manner.has(term.normal)) {
+          continue
+        }
+        term.tags.clear();
+        setTag([term], 'Adverb', world, false, 'adjective-adverb');
+      }
+    });
+  };
 
   let net = null;
 
@@ -11815,11 +15592,31 @@
 
   const postTagger$1 = function (view) {
     const { world } = view;
-    const { methods } = world;
+    const { methods, model } = world;
+    // 'la cuenta' or 'la cuenta ella'
+    tagArticles(view);
+    // 'el médico llega', 'un nuevo empleo', 'una maleta pesada'
+    nounPhrase(view);
+    // 'es limpia'
+    copulaAdjective(view);
+    // 'está abierta', 'fue construida'
+    copulaParticiple(view);
+    // 'su mujer es médica'
+    copulaJob(view);
+    // 'corre rápido'
+    adjectiveAdverb(view);
+    // 'el postre que preparó'
+    relativeQue(view);
+    // 'vuelvo mañana'
+    tagTomorrow(view);
+    // 'un millón', 'treinta y dos'
+    tagNumbers(view);
     // rebuild this only lazily
     net = net || methods.one.buildNet(matches, world);
     // perform these matches on a comma-seperated document
     const document = methods.two.quickSplit(view.document);
+    // one word, by its neighbours - 'a menudo', 'el rojo'
+    methods.two.leftRight(document, model.two.leftRight, world);
     const ptrs = document.map(terms => {
       const t = terms[0];
       return [t.index[0], t.index[1], t.index[1] + terms.length]
@@ -11833,169 +15630,125 @@
     return view
   };
 
+  // the whole tagging process, for re-tagging text after a change
+  const tagger = view => view.compute(['freeze', 'lexicon', 'preTagger', 'europeanNumbers', 'postTagger', 'unfreeze']);
+
   var postTagger = {
     compute: {
-      postTagger: postTagger$1
+      postTagger: postTagger$1,
+      tagger
     },
     hooks: ['postTagger']
   };
 
-  const entity = ['Person', 'Place', 'Organization'];
-
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
   var nouns$1 = {
     Noun: {
       aliases: [null, 'Sustantivo'],
-      not: ['Verb', 'Adjective', 'Adverb', 'Value', 'Determiner'],
     },
     Singular: {
-      is: 'Noun',
       not: ['Plural'],
     },
     ProperNoun: {
       aliases: [null, 'NombrePropio'],
-      is: 'Noun',
     },
     Person: {
       aliases: [null, 'Persona'],
-      is: 'Singular',
-      also: ['ProperNoun'],
-      not: ['Place', 'Organization', 'Date'],
     },
     FirstName: {
       aliases: [null, 'Nombre'],
-      is: 'Person',
     },
     MaleName: {
       aliases: [null, 'NombreMasculino'],
-      is: 'FirstName',
-      not: ['FemaleName', 'LastName'],
     },
     FemaleName: {
       aliases: [null, 'NombreFemenino'],
-      is: 'FirstName',
-      not: ['MaleName', 'LastName'],
     },
     LastName: {
       aliases: [null, 'Apellido'],
-      is: 'Person',
-      not: ['FirstName'],
     },
     Honorific: {
       aliases: [null, 'Título'],
       is: 'Noun',
-      not: ['FirstName', 'LastName', 'Value'],
     },
     Place: {
       aliases: [null, 'Lugar'],
-      is: 'Singular',
-      not: ['Person', 'Organization'],
     },
     Country: {
       aliases: [null, 'País'],
-      is: 'Place',
-      also: ['ProperNoun'],
-      not: ['City'],
     },
     City: {
       aliases: [null, 'Ciudad'],
-      is: 'Place',
-      also: ['ProperNoun'],
-      not: ['Country'],
     },
     Region: {
       aliases: [null, 'Región'],
-      is: 'Place',
-      also: ['ProperNoun'],
     },
     Address: {
       aliases: [null, 'Dirección'],
-      // is: 'Place',
     },
     Organization: {
       aliases: [null, 'Organización'],
-      is: 'ProperNoun',
-      not: ['Person', 'Place'],
     },
     SportsTeam: {
       aliases: [null, 'Equipo'],
-      is: 'Organization',
     },
     School: {
       aliases: [null, 'Escuela'],
-      is: 'Organization',
     },
     Company: {
       aliases: [null, 'Empresa'],
-      is: 'Organization',
     },
     Plural: {
-      is: 'Noun',
       not: ['Singular'],
     },
     Uncountable: {
       aliases: [null, 'Incontable'],
-      is: 'Noun',
     },
     Pronoun: {
       aliases: [null, 'Pronombre'],
-      is: 'Noun',
-      not: entity,
     },
     Actor: {
-      is: 'Noun',
-      not: entity,
+      not: ['Person', 'Place', 'Organization'],
     },
     Activity: {
       aliases: [null, 'Actividad'],
-      is: 'Noun',
-      not: ['Person', 'Place'],
     },
     Unit: {
       aliases: [null, 'Unidad'],
-      is: 'Noun',
-      not: entity,
     },
     Demonym: {
       aliases: [null, 'Gentilicio'],
-      is: 'Noun',
-      also: ['ProperNoun'],
-      not: entity,
     },
-    // a feature-tag - applies to determiners ('mi casa') and pronouns ('es mío')
     Possessive: {
       aliases: [null, 'Posesivo'],
+      is: undefined,
     },
-
     FemaleNoun: {
       aliases: [null, 'SustantivoFemenino'],
       is: 'Noun',
-      not: ['MaleNoun']
+      not: ['MaleNoun'],
     },
     MaleNoun: {
       aliases: [null, 'SustantivoMasculino'],
       is: 'Noun',
-      not: ['FemaleNoun']
+      not: ['FemaleNoun'],
     },
-
   };
 
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
   var verbs$1 = {
     Verb: {
       aliases: [null, 'Verbo'],
-      not: ['Noun', 'Adjective', 'Adverb', 'Value', 'Expression'],
     },
     PresentTense: {
       aliases: [null, 'Presente'],
-      is: 'Verb',
       not: ['PastTense'],
     },
-    // non-finite - 'hablar' is not a present-tense form in spanish
     Infinitive: {
       aliases: [null, 'Infinitivo'],
       is: 'Verb',
       not: ['PresentTense', 'PastTense', 'FutureTense', 'Gerund'],
     },
-    // non-finite - 'hablando'
     Gerund: {
       aliases: [null, 'Gerundio'],
       is: 'Verb',
@@ -12003,10 +15756,7 @@
     },
     PastTense: {
       aliases: [null, 'Pasado'],
-      is: 'Verb',
-      not: ['PresentTense', 'Gerund', 'FutureTense'],
     },
-    // pretérito imperfecto - 'hablaba'
     Imperfect: {
       aliases: [null, 'Imperfecto'],
       is: 'PastTense',
@@ -12014,20 +15764,16 @@
     },
     FutureTense: {
       aliases: [null, 'Futuro'],
-      is: 'Verb',
       not: ['PresentTense', 'Gerund', 'PastTense'],
     },
     Copula: {
       aliases: [null, 'Cópula'],
-      is: 'Verb',
     },
-    // a feature-tag - 'no', 'nunca' are not verbs
     Negative: {
       aliases: [null, 'Negación'],
+      not: undefined,
     },
     Modal: {
-      is: 'Verb',
-      not: ['Infinitive'],
     },
     PerfectTense: {
       aliases: [null, 'PretéritoPerfecto'],
@@ -12040,19 +15786,13 @@
     },
     Participle: {
       aliases: [null, 'Participio'],
-      is: 'PastTense',
     },
     PhrasalVerb: {
-      is: 'Verb',
     },
     Particle: {
-      is: 'PhrasalVerb',
-      not: ['PastTense', 'PresentTense', 'Copula', 'Gerund'],
     },
     Auxiliary: {
       aliases: [null, 'Auxiliar'],
-      is: 'Verb',
-      not: ['PastTense', 'PresentTense', 'Gerund', 'Conjunction'],
     },
     Conditional: {
       aliases: [null, 'Condicional'],
@@ -12063,73 +15803,61 @@
       aliases: [null, 'Reflexivo'],
       is: 'Verb',
     },
-    // sometimes 'pretérito'
     Perfecto: {
       is: 'Verb',
     },
-    // moods
     Imperative: {
       aliases: [null, 'Imperativo'],
-      is: 'Verb',
-      not: ['Subjunctive']
+      not: ['Subjunctive'],
     },
     Subjunctive: {
       aliases: [null, 'Subjuntivo'],
       is: 'Verb',
-      not: ['Imperative']
+      not: ['Imperative'],
     },
-
-
-    // 
     FirstPerson: {
       aliases: [null, 'PrimeraPersona'],
       is: 'Verb',
-      not: ['SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural']
+      not: ['SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural'],
     },
     SecondPerson: {
       aliases: [null, 'SegundaPersona'],
       is: 'Verb',
-      not: ['FirstPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural']
+      not: ['FirstPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural'],
     },
     ThirdPerson: {
       aliases: [null, 'TerceraPersona'],
       is: 'Verb',
-      not: ['FirstPerson', 'SecondPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural']
+      not: ['FirstPerson', 'SecondPerson', 'FirstPersonPlural', 'SecondPersonPlural', 'ThirdPersonPlural'],
     },
     FirstPersonPlural: {
       aliases: [null, 'PrimeraPersonaPlural'],
       is: 'Verb',
-      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'SecondPersonPlural', 'ThirdPersonPlural']
+      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'SecondPersonPlural', 'ThirdPersonPlural'],
     },
     SecondPersonPlural: {
       aliases: [null, 'SegundaPersonaPlural'],
       is: 'Verb',
-      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'ThirdPersonPlural']
+      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'ThirdPersonPlural'],
     },
     ThirdPersonPlural: {
       aliases: [null, 'TerceraPersonaPlural'],
       is: 'Verb',
-      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural']
+      not: ['FirstPerson', 'SecondPerson', 'ThirdPerson', 'FirstPersonPlural', 'SecondPersonPlural'],
     },
   };
 
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
   var values = {
     Value: {
       aliases: [null, 'Número'],
-      not: ['Verb', 'Adjective', 'Adverb'],
     },
     Ordinal: {
-      is: 'Value',
-      not: ['Cardinal'],
     },
     Cardinal: {
-      is: 'Value',
-      not: ['Ordinal'],
     },
     Fraction: {
       aliases: [null, 'Fracción'],
-      is: 'Value',
-      not: ['Noun'],
     },
     Multiple: {
       aliases: [null, 'Múltiplo'],
@@ -12137,33 +15865,28 @@
     },
     RomanNumeral: {
       aliases: [null, 'NúmeroRomano'],
-      is: 'Cardinal',
       not: ['TextValue'],
     },
     TextValue: {
       aliases: [null, 'Numeral'],
-      is: 'Value',
       not: ['NumericValue'],
     },
     NumericValue: {
       aliases: [null, 'Numérico'],
-      is: 'Value',
       not: ['TextValue'],
     },
     Money: {
       aliases: [null, 'Dinero'],
-      is: 'Cardinal',
     },
     Percent: {
       aliases: [null, 'Porcentaje'],
-      is: 'Value',
     },
   };
 
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
   var dates = {
     Date: {
       aliases: [null, 'Fecha'],
-      not: ['Verb', 'Adverb', 'Adjective'],
     },
     Month: {
       aliases: [null, 'Mes'],
@@ -12175,40 +15898,32 @@
       aliases: [null, 'DíaDeLaSemana'],
       is: 'Noun',
       also: ['Date'],
+      not: undefined,
     },
     Year: {
       aliases: [null, 'Año'],
-      is: 'Date',
       not: ['RomanNumeral'],
     },
     FinancialQuarter: {
       aliases: [null, 'Trimestre'],
-      is: 'Date',
       not: 'Fraction',
     },
-    // 'easter'
     Holiday: {
       aliases: [null, 'Festivo'],
-      is: 'Date',
-      also: ['Noun'],
     },
-    // 'summer'
     Season: {
       aliases: [null, 'Estación'],
-      is: 'Date',
+      not: undefined,
     },
     Timezone: {
       aliases: [null, 'ZonaHoraria'],
       is: 'Noun',
       also: ['Date'],
-      not: ['ProperNoun'],
     },
     Time: {
       aliases: [null, 'Hora'],
-      is: 'Date',
       not: ['AtMention'],
     },
-    // 'months'
     Duration: {
       aliases: [null, 'Duración'],
       is: 'Noun',
@@ -12216,12 +15931,10 @@
     },
   };
 
-  const anything = ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value', 'QuestionWord'];
-
+  // only our own tags, and what differs from the shared tagset - see ../plugin.js
   var misc = {
     Adjective: {
       aliases: [null, 'Adjetivo'],
-      not: ['Noun', 'Verb', 'Adverb', 'Value'],
     },
     FemaleAdjective: {
       aliases: [null, 'AdjetivoFemenino'],
@@ -12244,48 +15957,40 @@
       not: ['PluralAdjective'],
     },
     Comparable: {
-      is: 'Adjective',
     },
     Comparative: {
       aliases: [null, 'Comparativo'],
-      is: 'Adjective',
     },
     Superlative: {
       aliases: [null, 'Superlativo'],
-      is: 'Adjective',
-      not: ['Comparative'],
     },
     NumberRange: {
       aliases: [null, 'RangoNumérico'],
     },
     Adverb: {
       aliases: [null, 'Adverbio'],
-      not: ['Noun', 'Verb', 'Adjective', 'Value'],
     },
-
     Determiner: {
       aliases: [null, 'Determinante', 'Artículo'],
-      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'QuestionWord', 'Conjunction'], //allow 'a' to be a Determiner/Value
     },
     Conjunction: {
       aliases: [null, 'Conjunción'],
-      not: anything,
+      is: undefined,
+      not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'Value', 'QuestionWord'],
     },
     Preposition: {
       aliases: [null, 'Preposición'],
+      is: undefined,
       not: ['Noun', 'Verb', 'Adjective', 'Adverb', 'QuestionWord'],
     },
     QuestionWord: {
       aliases: [null, 'Interrogativo'],
-      not: ['Determiner'],
     },
     Currency: {
       aliases: [null, 'Moneda'],
-      is: 'Noun',
     },
     Expression: {
       aliases: [null, 'Interjección'],
-      not: ['Noun', 'Adjective', 'Verb', 'Adverb'],
     },
     Abbreviation: {
       aliases: [null, 'Abreviatura'],
@@ -12297,10 +16002,10 @@
       aliases: [null, 'Teléfono'],
       not: ['HashTag', 'Verb', 'Adjective', 'Value', 'AtMention', 'Email'],
     },
-    HashTag: {},
+    HashTag: {
+    },
     AtMention: {
       aliases: [null, 'Mención'],
-      is: 'Noun',
       not: ['HashTag', 'Email'],
     },
     Emoji: {
@@ -12320,29 +16025,31 @@
     },
     Condition: {
       aliases: [null, 'Condición'],
-      not: ['Verb', 'Adjective', 'Noun', 'Value'],
+      is: undefined,
     },
   };
 
-  const tags = Object.assign({}, nouns$1, verbs$1, values, dates, misc);
+  const ours = Object.assign({}, nouns$1, verbs$1, values, dates, misc);
+
+  // start from the shared tagset, then apply our own tags and changes
+  const tags = { ...allTags };
+
+  Object.keys(ours).forEach(tag => {
+    const en = tags[tag];
+    if (!en) {
+      tags[tag] = ours[tag];
+      return
+    }
+    // our aliases lead, so the first one stays the preferred name - then the english ones, like #NN
+    const aliases = (ours[tag].aliases || [null]).concat((en.aliases || []).filter(str => str));
+    tags[tag] = { ...en, ...ours[tag], aliases };
+  });
 
   var tagset = {
     tags
   };
 
-  const findNumbers = function (view) {
-    let m = view.match('#Value+');
-    //5-8
-    m = m.splitAfter('#NumberRange');
-    // june 5th 1999
-    m = m.splitBefore('#Year');
-    // 1993/44 y 1994/44
-    m = m.splitAfter('#Fraction');
-    // not 'y una'
-    m = m.not('^y');
-    return m
-  };
-
+  // [number, cardinal, ordinal]
   var data = {
     ones: [
       [1, 'uno', 'primero'],
@@ -12351,7 +16058,7 @@
       [4, 'cuatro', 'cuarto'],
       [5, 'cinco', 'quinto'],
       [6, 'seis', 'sexto'],
-      [7, 'siete', 'sétimo'],
+      [7, 'siete', 'séptimo'],
       [8, 'ocho', 'octavo'],
       [9, 'nueve', 'noveno'],
       [10, 'diez', 'décimo'],
@@ -12364,18 +16071,17 @@
       [17, 'diecisiete', 'decimoséptimo'],
       [18, 'dieciocho', 'decimoctavo'],
       [19, 'diecinueve', 'decimonoveno'],
-      [20, 'veinte', 'vigésimo'],//20th
-      [21, 'veintiuno', 'vigésimo primero'],//21st
-      [22, 'veintidós', 'vigésimo segundo'],//22nd
-      [23, 'veintitrés', 'vigésimo tercero'],//23rd
-      [24, 'veinticuatro', 'vigésimo cuarto'],//24th
-      [25, 'veinticinco', 'vigésimo quinto'],
-      [26, 'veintiséis', 'vigésimo sexto'],
-      [27, 'veintisiete', 'vigésimo sétimo'],
-      [28, 'veintiocho', 'vigésimo octavo'],
-      [29, 'veintinueve', 'vigésimo noveno'],
+      [20, 'veinte', 'vigésimo'],
+      [21, 'veintiuno'],
+      [22, 'veintidós'],
+      [23, 'veintitrés'],
+      [24, 'veinticuatro'],
+      [25, 'veinticinco'],
+      [26, 'veintiséis'],
+      [27, 'veintisiete'],
+      [28, 'veintiocho'],
+      [29, 'veintinueve'],
     ],
-
     tens: [
       [30, 'treinta', 'trigésimo'],
       [40, 'cuarenta', 'cuadragésimo'],
@@ -12385,7 +16091,6 @@
       [80, 'ochenta', 'octogésimo'],
       [90, 'noventa', 'nonagésimo'],
     ],
-
     hundreds: [
       [100, 'ciento', 'centésimo'],
       [200, 'doscientos', 'ducentésimo'],
@@ -12394,296 +16099,730 @@
       [500, 'quinientos', 'quingentésimo'],
       [600, 'seiscientos', 'sexcentésimo'],
       [700, 'setecientos', 'septingentésimo'],
-      [800, 'ochocientos', 'octingésimo'],
+      [800, 'ochocientos', 'octingentésimo'],
       [900, 'novecientos', 'noningentésimo'],
     ],
+    // [number, singular, plural, ordinal] - a 'billón' is a million millions
     multiples: [
-      [1000, 'mil', 'milésimo'],
-      [1000000, 'millón', 'millonésima'],
-      [1000000000, 'billones', 'milmillonésima'],
-    ]
+      [1e12, 'billón', 'billones', 'billonésimo'],
+      [1e6, 'millón', 'millones', 'millonésimo'],
+      [1e3, 'mil', 'mil', 'milésimo'],
+    ],
   };
 
-  const toCardinal = {};
-  const toNumber = {};
+  // 'dieciséis' is often written 'dieciseis'
+  const noAccent = str => str.normalize('NFD').replace(/\p{M}/gu, '');
 
-  Object.keys(data).forEach(k => {
-    data[k].forEach(a => {
-      const [num, card, ord] = a;
-      toCardinal[ord] = card;
-      toNumber[card] = num;
+  // number-words, and their values
+  const cardinals$1 = { cero: 0, cien: 100, un: 1, una: 1, veintiún: 21, veintiuna: 21 };
+  const ordinals$1 = { sétimo: 7, decimoprimero: 11, decimosegundo: 12 };
+  const multiples = {};
+  // the bottom of a fraction - 'tres cuartos'
+  const fractions = { medio: 2, media: 2, medios: 2, tercio: 3, tercios: 3, centésimos: 100, milésimos: 1000 };
+
+  const list = [...data.ones, ...data.tens, ...data.hundreds];
+  list.forEach(a => {
+    const [num, card, ord] = a;
+    cardinals$1[card] = num;
+    if (ord) {
+      ordinals$1[ord] = num;
+    }
+    // 'doscientas'
+    if (num > 100) {
+      cardinals$1[card.replace(/os$/, 'as')] = num;
+    }
+    // 'quintos'
+    if (num > 3 && num <= 10) {
+      fractions[ord + 's'] = num;
+    }
+  });
+  data.multiples.forEach(a => {
+    const [num, single, plural, ord] = a;
+    multiples[single] = num;
+    multiples[plural] = num;
+    ordinals$1[ord] = num;
+  })
+  ;[cardinals$1, ordinals$1, multiples].forEach(obj => {
+    Object.keys(obj).forEach(k => {
+      obj[noAccent(k)] = obj[k];
     });
   });
-  // add extras
-  toNumber['cien'] = 100;
-  toNumber['una'] = 1;
-  // sétimo / séptimo
-  toNumber['séptimo'] = 7;
-  toCardinal['séptimo'] = 'siete';
 
-  const isNumber = /^[0-9,$.+-]+$/;
-
-  const multiples$1 = {
-    // ciento: 100,
-    mil: 1000,
-    millones: 1000000,
-    millón: 1000000,
-    billones: 1000000000,
+  // 'primera' or 'primer' -> 1
+  const getOrdinal = function (w) {
+    const str = [w, w.replace(/a$/, 'o'), w + 'o'].find(s => ordinals$1.hasOwnProperty(s));
+    return str === undefined ? undefined : ordinals$1[str]
   };
 
-  const fromText = function (terms) {
-    let sum = 0;
-    let carry = 0;
-    let minus = false;
-    for (let i = 0; i < terms.length; i += 1) {
-      const { tags, normal } = terms[i];
-      let w = normal || '';
-      // ... y-ocho
-      if (w === 'y') {
-        continue
+  // the words that are a number, wherever they are - 'un', 'una' and 'medio' are tagged by their neighbours
+  const words = {};
+  Object.keys(cardinals$1).forEach(k => {
+    words[k] = ['Cardinal', 'TextValue'];
+  });
+  Object.keys(multiples).forEach(k => {
+    words[k] = ['Cardinal', 'TextValue'];
+  });
+  Object.keys(ordinals$1).forEach(k => {
+    words[k] = ['Ordinal', 'TextValue'];
+    words[k.replace(/o$/, 'a')] = ['Ordinal', 'TextValue'];
+  });
+  words.primer = words.primero;
+  words.tercer = words.primero;
+  delete words.un;
+  delete words.una;
+
+  const isDigit = term => /[0-9]/.test(term.text);
+  // is there anything between these two words? - 'tres, cuatro'
+  const isBroken = (a, b) => /\S/.test(a.post + b.pre);
+  // 'mil', and anything larger
+  const getMult = term => (term && multiples.hasOwnProperty(term.normal) ? multiples[term.normal] : 0);
+
+  // digits, and the words that multiply them - '1 000', '2,5 millones', '3 mil millones'
+  const readDigits = function (terms, i, res) {
+    let end = i + 1;
+    const joins = () => terms[end] && !isBroken(terms[end - 1], terms[end]);
+    if (/^[0-9]{1,3}$/.test(terms[i].text)) {
+      while (joins() && /^[0-9]{3}$/.test(terms[end].text)) {
+        end += 1;
       }
-      // minus eight
-      if (w === 'menos') {
-        minus = true;
-        continue
+    }
+    res.digits = [i, end];
+    res.mult = 1;
+    if (/^[-+−]?[0-9][0-9.,]*$/.test(terms[end - 1].text)) {
+      if (joins() && getMult(terms[end]) === 1000) {
+        res.mult = 1000;
+        end += 1;
       }
-      // 'huitieme'
-      if (tags.has('Ordinal')) {
-        w = toCardinal[w];
+      if (joins() && getMult(terms[end]) > 1000) {
+        res.mult *= getMult(terms[end]);
+        end += 1;
       }
-      // 'cent'
-      if (multiples$1.hasOwnProperty(w)) {
-        const mult = multiples$1[w] || 1;
-        if (carry === 0) {
-          carry = 1;
+    }
+    res.end = end;
+    return res
+  };
+
+  // read the one number that begins at this term, and say where it ends
+  // - each new word must fit beside the ones before it, so 'dos tres' is two numbers
+  const readNumber = function (terms, start) {
+    const res = { start, end: start + 1, num: null, neg: false };
+    let i = start;
+    if (terms[i].normal === 'menos' && terms[i + 1] && !isBroken(terms[i], terms[i + 1])) {
+      res.neg = true;
+      i += 1;
+    }
+    if (isDigit(terms[i])) {
+      return readDigits(terms, i, res)
+    }
+    const isOrd = terms[i].tags.has('Ordinal');
+    let total = 0; // the millions
+    let section = 0; // the thousands
+    let group = 0; // the hundreds, tens and ones
+    // the next word must be smaller than this - 'ciento' leaves room for 'veinte', and then for nothing
+    let room = 1000;
+    let lastBig = Infinity;
+    let usedMil = false;
+    let afterY = false;
+    let any = false;
+    let int = null; // the whole part, before a 'coma'
+    let zeros = '';
+    let over = 1;
+    let extra = 0;
+    for (; i < terms.length; i += 1) {
+      const term = terms[i];
+      const w = term.normal;
+      const next = terms[i + 1];
+      const joins = Boolean(next) && !isBroken(term, next);
+      if ((i > start && isBroken(terms[i - 1], term)) || isDigit(term)) {
+        break
+      }
+      if (term.tags.has('Fraction') && fractions.hasOwnProperty(w)) {
+        if (isOrd || int !== null) {
+          break
         }
-        // console.log('carry', carry, 'mult', mult, 'sum', sum)
-        sum += mult * carry;
-        carry = 0;
+        // 'medio millón'
+        if (!any) {
+          group = 1 / fractions[w];
+          room = 0;
+          any = true;
+          continue
+        }
+        // 'dos y medio', or 'tres cuartos'
+        if (afterY) {
+          extra = 1 / fractions[w];
+        } else {
+          over = fractions[w];
+        }
+        i += 1;
+        break
+      }
+      if (w === 'y') {
+        if (!any || isOrd || int !== null || !joins) {
+          break
+        }
+        const v = cardinals$1[next.normal];
+        const isHalf = next.tags.has('Fraction') && fractions[next.normal] === 2;
+        if (isHalf || (room === 10 && v > 0 && v < 10 && !isDigit(next))) {
+          afterY = true;
+          continue
+        }
+        break
+      }
+      // 'tres coma cinco'
+      if (w === 'coma') {
+        if (!any || isOrd || int !== null || !joins || !cardinals$1.hasOwnProperty(next.normal)) {
+          break
+        }
+        int = total + section + group;
+        total = 0;
+        section = 0;
+        group = 0;
+        room = 1000;
         continue
       }
-      // 'tres'
-      if (toNumber.hasOwnProperty(w)) {
-        carry += toNumber[w];
-      } else if (isNumber.test(w)) {
-        w = w.replace(/[,$+-]/g, '');
-        const num = Number(w) || 0;
-        carry += num;
-      } else ;
+      if (isOrd !== term.tags.has('Ordinal')) {
+        break
+      }
+      const mult = isOrd ? 0 : getMult(term);
+      if (mult) {
+        // 'mil mil', 'dos millones tres millones'
+        if (int !== null || (mult === 1000 ? usedMil : mult >= lastBig)) {
+          break
+        }
+        if (mult === 1000) {
+          section = (group || 1) * 1000;
+        } else {
+          total += (section + group || 1) * mult;
+          section = 0;
+          lastBig = mult;
+        }
+        usedMil = mult === 1000;
+        group = 0;
+        room = 1000;
+        any = true;
+        continue
+      }
+      const v = isOrd ? getOrdinal(w) : cardinals$1[w];
+      if (v === undefined) {
+        break
+      }
+      // 'tres coma cero cinco'
+      if (v === 0 && int !== null && room === 1000) {
+        zeros += '0';
+        continue
+      }
+      // 'milésimo primero'
+      if (v >= 1000 && !any) {
+        total = v;
+        any = true;
+        continue
+      }
+      // 'dos tres', 'cero uno', and 'treinta uno' - but 'treinta y uno', and 'vigésimo primero'
+      if (v >= room || (v === 0 && any) || (room === 10 && !afterY && !isOrd)) {
+        break
+      }
+      room = 0;
+      if (v >= 100) {
+        room = 100;
+      } else if (v >= 30 || (isOrd && v % 10 === 0)) {
+        room = 10;
+      }
+      group += v;
+      afterY = false;
+      any = true;
     }
-    // include any remaining
-    if (carry !== 0) {
-      sum += carry;
+    if (!any) {
+      // an unknown word is its own number - and a loose 'y' is nothing
+      return /^(y|coma|menos)$/.test(terms[start].normal) ? null : res
     }
-    if (minus === true) {
-      sum *= -1;
+    let num = total + section + group;
+    if (int !== null) {
+      num = Number(int + '.' + zeros + group);
     }
-    return sum
+    num = (num / over) + extra;
+    res.num = res.neg ? num * -1 : num;
+    res.end = i;
+    return res
   };
 
-  const fromNumber = function (m) {
-    let str = m.text('normal').toLowerCase();
-    str = str.replace(/(e|er)$/, '');
-    let hasComma = false;
-    if (/,/.test(str)) {
-      hasComma = true;
-      str = str.replace(/,/g, '');
-    }
-    // get prefix/suffix
-    const arr = str.split(/([0-9.,]*)/);
-    let [prefix, num] = arr;
-    let suffix = arr.slice(2).join('');
-    if (num !== '' && m.length < 2) {
-      num = Number(num || str);
-      //ensure that num is an actual number
-      if (typeof num !== 'number') {
-        num = null;
+  // split these terms into each of their numbers
+  const scan = function (terms) {
+    const out = [];
+    let i = 0;
+    while (i < terms.length) {
+      const res = readNumber(terms, i);
+      if (res) {
+        out.push(res);
       }
-      // strip an ordinal off the suffix
-      if (suffix === 'e' || suffix === 'er') {
-        suffix = '';
-      }
+      i = res ? res.end : i + 1;
     }
-    return {
-      hasComma,
-      prefix,
-      num,
-      suffix,
+    return out
+  };
+
+  // find each number - 'dos mil tres' is one, and 'dos tres', 'dos, tres' and 'cuarenta y 3' are two
+  const findNumbers = function (view) {
+    const ptrs = [];
+    view.match('#Value+').fullPointer.forEach(ptr => {
+      const [n, start, end] = ptr;
+      scan(view.document[n].slice(start, end)).forEach(res => {
+        ptrs.push([n, start + res.start, start + res.end]);
+      });
+    });
+    return view.update(ptrs)
+  };
+
+  // floating-point noise - 0.1 + 0.2 - but a whole number is already exact
+  const tidy$1 = num => (Number.isInteger(num) ? num : Number(num.toPrecision(15)));
+
+  // read digits with the shared european-numbers plugin - '1.234,56', '-5', '3,5%'
+  const fromNumber = function (terms, m) {
+    const { read } = m.methods.two.europeanNumbers;
+    const locale = m.model.two.europeanNumbers;
+    const pre = terms[0].pre;
+    // thousands may be split-up by a space - '1 000'
+    const res = read(terms.map(t => t.text).join(' '), pre, locale);
+    if (res.num !== null || terms.length === 1) {
+      return res
     }
+    return read(terms[0].text, pre, locale)
   };
 
   const parseNumber = function (m) {
     const terms = m.docs[0];
-    let num = null; //eslint-disable-line no-useless-assignment
-    let prefix = '';
-    let suffix = '';
-    let hasComma = false;
-    const isText = m.has('#TextValue');
-    if (isText) {
-      num = fromText(terms);
-    } else {
-      const res = fromNumber(m);
-      prefix = res.prefix;
-      suffix = res.suffix;
-      num = res.num;
-      hasComma = res.hasComma;
+    const found = scan(terms)[0] || { num: null };
+    let res = { num: found.num, prefix: '', suffix: '', hasComma: false };
+    // any digits come first - '2,5 millones'
+    if (found.digits) {
+      res = fromNumber(terms.slice(found.digits[0], found.digits[1]), m);
+      if (res.num !== null) {
+        // '2,5 millones' is 2.5 * 1,000,000
+        res.num = tidy$1(res.num * found.mult) * (found.neg ? -1 : 1);
+      }
     }
     return {
-      hasComma,
-      prefix,
-      num,
-      suffix,
-      isText,
+      hasComma: res.hasComma,
+      prefix: res.prefix,
+      num: res.num,
+      suffix: res.suffix,
+      // how the digits were written
+      decimal: res.decimal,
+      group: res.group,
+      // '.º', 'ª' or 'er'
+      ordinal: res.ordinal || null,
+      isText: m.has('#TextValue'),
       isOrdinal: m.has('#Ordinal'),
       isFraction: m.has('#Fraction'),
       isMoney: m.has('#Money'),
     }
   };
 
-  const ones = data.ones.reverse();
-  const tens = data.tens.reverse();
-  const hundreds = data.hundreds.reverse();
+  // words for each part of a number
+  const cardinals = {};
+  const ordinals = {}
+  ;[...data.ones, ...data.tens, ...data.hundreds].forEach(a => {
+    cardinals[a[0]] = a[1];
+    ordinals[a[0]] = a[2];
+  });
+  const bigs = data.multiples.filter(a => a[0] > 1000);
 
-  const multiples = [
-    [1000000000, 'billones', 'billones'],
-    [1000000, 'millón', 'millones'],
-    [1000, 'mil', 'mil'],
-    // [100, 'cent'],
-    [1, 'one', 'one'],
-  ];
-
-  //turn number into an array of magnitudes, like [[5, million], [2, hundred]]
-  const getMagnitudes = function (num) {
-    let working = num;
-    const have = [];
-    multiples.forEach(a => {
-      if (num >= a[0]) {
-        const howmany = Math.floor(working / a[0]);
-        working -= howmany * a[0];
-        if (howmany) {
-          let str = a[1];
-          if (howmany > 1) {
-            str = a[2];//use plural version
-          }
-          have.push({
-            unit: str,
-            num: howmany,
-          });
-        }
-      }
-    });
-    return have
-  };
-
-  const twoDigit = function (num) {
+  // 1-999 - 'ciento veintiuno'
+  // `one` is how a last 'uno' ends - 'uno', 'una' or 'un'
+  const toGroup = function (num, fem, one) {
     const words = [];
-    let addAnd = false;
-    // 100-900
-    for (let i = 0; i < hundreds.length; i += 1) {
-      if (hundreds[i][0] <= num) {
-        words.push(hundreds[i][1]);
-        num -= hundreds[i][0];
-        break
-      }
+    const h = Math.floor(num / 100) * 100;
+    let rest = num % 100;
+    if (h) {
+      const w = num === 100 ? 'cien' : cardinals[h];
+      // 'doscientas'
+      words.push(fem && h > 100 ? w.replace(/os$/, 'as') : w);
     }
-    // 30-90
-    for (let i = 0; i < tens.length; i += 1) {
-      if (tens[i][0] <= num) {
-        words.push(tens[i][1]);
-        num -= tens[i][0];
-        addAnd = true;
-        break
-      }
+    // 'treinta y dos'
+    if (rest > 30 && rest % 10) {
+      words.push(cardinals[rest - (rest % 10)], 'y');
+      rest = rest % 10;
     }
-    if (num === 0) {
-      return words
-    }
-    // 0-29
-    for (let i = 0; i < ones.length; i += 1) {
-      if (ones[i][0] <= num) {
-        // 'y dos'
-        if (words.length > 0 && addAnd) {
-          words.push('y');
-        }
-        words.push(ones[i][1]);
-        // num -= ones[i][0]
-        break
-      }
+    if (rest === 21 && one === '') {
+      words.push('veintiún');
+    } else if (rest) {
+      words.push(rest % 20 === 1 ? cardinals[rest].replace(/o$/, one) : cardinals[rest]);
     }
     return words
   };
 
-  const toText = function (num) {
+  // under a million - 'veintiún mil doscientos'
+  const toThousands = function (num, fem, one) {
+    const mil = Math.floor(num / 1000);
+    let words = [];
+    if (mil > 1) {
+      words = toGroup(mil, fem, '');
+    }
+    if (mil) {
+      words.push('mil');
+    }
+    return words.concat(toGroup(num % 1000, fem, one))
+  };
+
+  // write a whole number as words - `opts.isFemale` is 'una', and `opts.short` is 'un', before a noun
+  const toText = function (num, opts = {}) {
+    if (!Number.isSafeInteger(num)) {
+      return null
+    }
     if (num === 0) {
       return ['cero']
     }
-    if (num === 100) {
-      return ['cien']
-    }
-    let words = [];
-    if (num < 0) {
-      words.push('moins');
-      num = Math.abs(num);
-    }
-    // handle multiples
-    const found = getMagnitudes(num);
-    found.forEach(obj => {
-      const res = twoDigit(obj.num);
-      words = words.concat(res);
-      if (obj.unit !== 'one') {
-        words.push(obj.unit);
+    let words = num < 0 ? ['menos'] : [];
+    let rest = Math.abs(num);
+    bigs.forEach(a => {
+      const [size, single, plural] = a;
+      const count = Math.floor(rest / size);
+      rest -= count * size;
+      // 'un millón', 'dos millones'
+      if (count === 1) {
+        words.push('un', single);
+      } else if (count) {
+        words = words.concat(toThousands(count, false, ''), plural);
       }
     });
-    // 'uno mil' -> 'mil'
-    if (words.length > 1 && words[0] === 'uno') {
-      words = words.slice(1);
-    }
-    // 'ciento mil' -> 'cien mil'
-    if (words.length === 2 && words[0] === 'ciento') {
-      if (words[1] === 'mil' || words[1] === 'millones') {
-        words[0] = 'cien';
+    let one = opts.short ? '' : 'o';
+    one = opts.isFemale ? 'a' : one;
+    return words.concat(toThousands(rest, opts.isFemale, one))
+  };
+
+  // 'centésimo vigésimo primero' - up to 1999, and 'millonésimo'
+  const toTextOrdinal = function (num, opts = {}) {
+    let words = [];
+    let rest = num;
+    const big = data.multiples.find(a => a[0] === num);
+    if (big) {
+      words.push(big[3]);
+    } else if (!Number.isInteger(num) || num < 1 || num >= 2000) {
+      return null
+    } else {
+      if (rest > 1000) {
+        words.push('milésimo');
+        rest -= 1000;
       }
+      const parts = [rest - (rest % 100), rest % 100];
+      if (parts[1] > 20) {
+        parts.push(parts[1] % 10);
+        parts[1] -= parts[2];
+      }
+      words = words.concat(parts.filter(n => n).map(n => ordinals[n]));
+    }
+    if (opts.isFemale) {
+      return words.map(w => w.replace(/o$/, 'a'))
+    }
+    // 'primer día', 'tercer piso'
+    if (opts.short) {
+      const last = words.length - 1;
+      words[last] = words[last].replace(/(primer|tercer)o$/, '$1');
     }
     return words
   };
 
-  const toOrdinal = {};
+  const { write } = europeanNumbers.methods.two.europeanNumbers;
 
-  Object.keys(data).forEach(k => {
-    data[k].forEach(a => {
-      const [num, card, ord] = a;
-      toOrdinal[card] = ord;
-    });
-  });
-  // add extras
-  toOrdinal.cien = 'centésimo';
-
+  // returns null when a number can't be written this way
   const formatNumber = function (parsed, fmt) {
-    if (fmt === 'TextOrdinal') {
-      let words = toText(parsed.num);
-      words = words.map(w => {
-        if (toOrdinal.hasOwnProperty) {
-          return toOrdinal[w]
-        }
-        return w
-      });
-      return words.join(' ')
-    }
-    if (fmt === 'TextCardinal') {
-      return toText(parsed.num).join(' ')
+    const num = parsed.num;
+    if (fmt === 'TextOrdinal' || fmt === 'TextCardinal') {
+      const words = fmt === 'TextOrdinal' ? toTextOrdinal(num, parsed) : toText(num, parsed);
+      return words ? words.join(' ') : null
     }
     // numeric formats
     if (fmt === 'Ordinal') {
-      return String(parsed.num) + '°'
+      if (!Number.isInteger(num) || num < 1) {
+        return null
+      }
+      const old = parsed.ordinal || '';
+      let end = parsed.isFemale ? 'ª' : 'º';
+      // '1er' and '3er' - but '11º'
+      if (end === 'º' && parsed.short && /(^|[^1])[13]$/.test(String(num))) {
+        end = 'er';
+      }
+      // '1.º' keeps its period
+      return String(num) + (old[0] === '.' ? '.' : '') + end
     }
-    if (fmt === 'Cardinal') {
-      return String(parsed.num)
-    }
-    return String(parsed.num || '')
+    // digits go back the way they were found - '1.234,5', '5,3€'
+    return write(num, parsed)
+  };
+
+  // the words for a symbol that is written on a number - '50%', '5€', '$5'
+  // [singular, plural, tag, isFemale]
+  const symbols = {
+    '%': ['por ciento', 'por ciento', 'Unit'],
+    '€': ['euro', 'euros', 'Currency'],
+    $: ['dólar', 'dólares', 'Currency'],
+    '£': ['libra', 'libras', 'Currency', true],
+    '¥': ['yen', 'yenes', 'Currency'],
+  };
+
+  // 'euros' -> '€' - to find a unit that is already written out
+  const fromWord = {};
+  Object.keys(symbols).forEach(k => {
+    const [single, plural] = symbols[k];
+    fromWord[single] = k;
+    fromWord[plural] = k;
+  });
+
+  // a unit that can stand as its own word - 'km', 'kg', 'm²'
+  const isWord = /^\p{L}+[²³]?$/u;
+
+  // 'cinco euros', but 'un euro'
+  const unitWords = function (key, num) {
+    const [single, plural] = symbols[key];
+    return Math.abs(num) === 1 ? single : plural
+  };
+
+  // floating-point noise - 0.1 + 0.2 - but a whole number is already exact
+  const tidy = num => (Number.isInteger(num) ? num : Number(num.toPrecision(15)));
+
+  const hasDash = /[-−–]$/;
+  // 'una', 'veintiuna', 'doscientas'
+  const femCardinal = /^(veinti)?una$|ientas$/;
+  const isBig = /^[mb]ill[oó]n(es)?$/;
+  const isNoun = term => term.tags.has('Noun') && !term.tags.has('Pronoun');
+
+  // the word after these ones, if nothing is in the way
+  const getNext = function (terms, end) {
+    const next = terms[end];
+    return next && next.text && !/\S/.test(terms[end - 1].post + next.pre) ? next : null
+  };
+
+  // parse a number, and remember how it was written - so that it can be written back the same way
+  const parse = function (val) {
+    const obj = parseNumber(val);
+    const terms = val.docs[0];
+    // the gender of 'primera', '1ª' or 'doscientas'
+    obj.isFemale = /ª/.test(obj.ordinal || '') || terms.some(t => {
+      return t.tags.has('Ordinal') ? t.tags.has('TextValue') && /a$/.test(t.normal) : femCardinal.test(t.normal)
+    });
+    // 'primer', 'tercer' or '1er'
+    obj.short = /er$/.test(obj.ordinal || '') || terms.some(t => t.tags.has('Ordinal') && /er$/.test(t.normal));
+    // the tokenizer keeps the sign of '-5%' apart from the term, as punctuation
+    obj.hasDash = !obj.isText && obj.num < 0 && hasDash.test(terms[0].pre);
+    return obj
   };
 
   // return the nth elem of a doc
   const getNth$3 = (doc, n) => (typeof n === 'number' ? doc.eq(n) : doc);
+
+  // turn a number, or a string like 'doce' or '12', into a number (or null)
+  const toNum = function (view, n) {
+    if (typeof n === 'number') {
+      return Number.isFinite(n) ? n : null
+    }
+    if (typeof n !== 'string' || !n.trim()) {
+      return null
+    }
+    const str = n.trim();
+    // plain digits, like '12' or '-2.5'
+    if (/^[+-]?([0-9]+(\.[0-9]*)?|\.[0-9]+)$/.test(str)) {
+      return Number(str)
+    }
+    // a written-out number, like 'doce' or 'un millón'
+    const m = view.fromText(str).compute(['index', 'postTagger']).numbers();
+    if (m.length !== 1 || m.text('normal') !== m.all().text('normal')) {
+      return null
+    }
+    const num = parseNumber(m.eq(0)).num;
+    return typeof num === 'number' && Number.isFinite(num) ? num : null
+  };
+
+  // tags that describe the form of a number - these are set again for each new number
+  const formTags = new Set(['Value', 'TextValue', 'NumericValue', 'Cardinal', 'Ordinal', 'Fraction', 'Determiner']);
+
+  // find the symbol or unit of a number, and the terms that it is written in.
+  // - it may be attached - '50%', '€5', '5km' - or be the next word - '5 €', 'cincuenta por ciento'
+  const findUnit = function (val, obj, end) {
+    const [n, start] = val.fullPointer[0];
+    const terms = val.document[n];
+    const last = terms[end - 1];
+    const next = getNext(terms, end);
+    // a sign is not a symbol - '+5%', '10+'
+    const lead = /^\+/.test(obj.prefix) ? '+' : '';
+    const trail = /\+$/.test(obj.suffix) ? '+' : '';
+    const prefix = obj.prefix.slice(lead.length).toLowerCase();
+    const suffix = obj.suffix.slice(0, obj.suffix.length - trail.length).toLowerCase();
+    if (!obj.isText && (prefix || suffix)) {
+      // '5km' is a contraction of two terms - '5km' and an empty 'km'
+      const silent = terms[end];
+      const isSplit = Boolean(silent && silent.text === '' && silent.implicit && last.implicit);
+      const unit = { attached: true, isSplit, lead, trail, view: isSplit ? val.update([[n, start, end + 1]]) : val };
+      // the symbol, in its original case - '5 Kg'
+      unit.prefix = lead + obj.prefix.slice(lead.length);
+      unit.suffix = obj.suffix;
+      if (prefix && suffix) {
+        return unit
+      }
+      if (symbols.hasOwnProperty(prefix || suffix)) {
+        unit.key = prefix || suffix;
+      } else if (suffix && isWord.test(suffix)) {
+        unit.word = unit.suffix.slice(0, suffix.length);
+        unit.tag = isSplit ? Array.from(silent.tags) : [];
+      }
+      return unit
+    }
+    if (!next) {
+      return null
+    }
+    const unit = { attached: false, view: val.update([[n, start, end + 1]]) };
+    // '5 €'
+    if (symbols.hasOwnProperty(next.normal)) {
+      unit.key = next.normal;
+      return unit
+    }
+    // 'cinco por ciento'
+    const after = terms[end + 1];
+    if (next.normal === 'por' && next.tags.has('Unit') && after && after.tags.has('Unit')) {
+      unit.key = '%';
+      unit.isWord = true;
+      unit.view = val.update([[n, start, end + 2]]);
+      return unit
+    }
+    // 'cinco euros'
+    if (fromWord.hasOwnProperty(next.normal)) {
+      unit.key = fromWord[next.normal];
+      unit.isWord = true;
+      return unit
+    }
+    return null
+  };
+
+  // choose the new text for a number, and for its symbol or unit.
+  // a symbol is never left stuck to a word - '50%' is 'cincuenta por ciento', and not 'cincuenta%'
+  // - returns null if this number can't be written like that
+  const getPlan = function (val, obj, fmt, toSymbol) {
+    const [n, start, stop] = val.fullPointer[0];
+    const terms = val.document[n];
+    // 'un millón de euros' - this 'de' belongs to the number
+    const de = getNext(terms, stop);
+    const hasDe = Boolean(de) && de.normal === 'de' && isBig.test(terms[stop - 1].normal) && Boolean(getNext(terms, stop + 1));
+    const end = hasDe ? stop + 1 : stop;
+    const isCardinal = fmt === 'TextCardinal' || fmt === 'Cardinal';
+    const unit = isCardinal ? findUnit(val, obj, end) : null;
+    // the word that this number counts - 'veintiún gatos', 'doscientas casas', 'primer día'
+    const next = getNext(terms, end);
+    const noun = next && isNoun(next) ? next : null;
+    const how = Object.assign({}, obj, { prefix: '', suffix: '' });
+    // (the gender of a plural is not well known)
+    const single = noun && !noun.tags.has('Plural') ? noun : null;
+    how.isFemale = obj.isFemale || Boolean(single && single.tags.has('FemaleNoun'));
+    how.short = isCardinal ? Boolean(noun) : obj.short || Boolean(single);
+    const plan = { view: val.update([[n, start, end]]), unitTerms: 0, unitTag: null, inPlace: false };
+    // 'un millón de casas'
+    const withDe = str => (str && noun && isBig.test(str.split(' ').pop()) ? str + ' de' : str);
+    if (!unit) {
+      plan.str = formatNumber(fmt === 'Cardinal' ? obj : how, fmt);
+      plan.numTerms = (plan.str || '').split(' ').length;
+      // '+5' is '+cinco'
+      if (fmt === 'TextCardinal' && plan.str) {
+        plan.str = (/^\+/.test(obj.prefix) ? '+' : '') + withDe(plan.str);
+      }
+      return plan
+    }
+    if (fmt === 'Cardinal') {
+      plan.str = formatNumber(obj, fmt);
+      if (unit.attached) {
+        // '5km' -> '6km' - keep both halves of the contraction
+        plan.inPlace = unit.isSplit;
+        plan.num = formatNumber(how, fmt);
+        plan.str = (obj.num < 0 ? '-' : '') + unit.prefix + plan.num.replace(/^-/, '') + unit.suffix;
+      } else if (toSymbol && unit.isWord && unit.key === '%') {
+        // 'cincuenta por ciento' -> '50 %'
+        plan.view = unit.view;
+        plan.str = plan.str + ' %';
+        plan.unitTerms = 1;
+        plan.unitTag = 'Unit';
+      }
+      plan.numTerms = 1;
+      return plan
+    }
+    // written-out
+    let words = null;
+    if (unit.key) {
+      words = unitWords(unit.key, obj.num);
+      plan.unitTag = symbols[unit.key][2];
+      // 'un euro' and 'una libra', but 'uno por ciento'
+      how.short = unit.key !== '%';
+      how.isFemale = Boolean(symbols[unit.key][3]);
+    } else if (unit.word) {
+      words = unit.word;
+      plan.unitTag = unit.tag;
+      how.short = true;
+    }
+    let num = formatNumber(how, fmt);
+    // '#5' or '10+' have no words
+    if (!words || !num) {
+      return null
+    }
+    plan.numTerms = num.split(' ').length;
+    // 'un millón de euros'
+    if (unit.key !== '%' && isBig.test(num.split(' ').pop())) {
+      num += ' de';
+    }
+    plan.view = unit.view;
+    plan.str = (unit.lead || '') + num + ' ' + words + (unit.trail || '');
+    plan.unitTerms = words.split(' ').length;
+    return plan
+  };
+
+  // swap-in the new form of this number, and tag it as the tagger would have.
+  // - the terms made by .replaceWith() are tagged without their neighbours - so the 'un' of
+  // 'un gato' is a Determiner, and '.numbers()' can't find it again.
+  // returns the new number, without its unit
+  const replace = function (val, obj, fmt, toSymbol) {
+    const plan = getPlan(val, obj, fmt, toSymbol);
+    if (!plan || !plan.str) {
+      return val
+    }
+    const first = val.docs[0][0];
+    // the sign is written by the number, now
+    if (obj.hasDash) {
+      first.pre = first.pre.replace(hasDash, '');
+    }
+    // re-write the first half of '5km', beside its silent 'km'
+    if (plan.inPlace) {
+      first.text = plan.str;
+      first.normal = plan.str.toLowerCase();
+      first.implicit = plan.num;
+      first.machine = plan.num;
+      return val
+    }
+    // remember any tags about the role of the number - #Money, #Percent, #Date
+    const keep = Array.from(first.tags).filter(tag => !formTags.has(tag));
+    let m = plan.view;
+    m.replaceWith(plan.str);
+    const [n, start, end] = m.fullPointer[0];
+    // split the number from its unit
+    if (plan.unitTerms > 0) {
+      const unit = m.update([[n, end - plan.unitTerms, end]]);
+      unit.unTag('Value');
+      unit.tag(plan.unitTag);
+    }
+    m = m.update([[n, start, start + plan.numTerms]]);
+    const isText = fmt === 'TextCardinal' || fmt === 'TextOrdinal';
+    const isOrdinal = fmt === 'Ordinal' || fmt === 'TextOrdinal';
+    m.unTag('Determiner');
+    m.tag(isText ? 'TextValue' : 'NumericValue');
+    m.tag(isOrdinal ? 'Ordinal' : 'Cardinal');
+    if (keep.length > 0) {
+      m.tag(keep);
+    }
+    return m
+  };
+
+  // run a change on each number, and keep this view pointing at the new terms
+  // - .replaceWith() only repairs the one-match view that it is called on. Without this,
+  // the view that the user holds keeps the ids of the deleted terms, and core 'repairs'
+  // each of its matches by stretching it out to the end of the sentence.
+  // returns the same view, so that every link of a chain stays in sync
+  const mutate = function (view, fn) {
+    const res = view.map(val => fn(val) || val);
+    view.ptrs = res.fullPointer;
+    view.uncache();
+    return view
+  };
 
   const api$3 = function (View) {
     /**   */
@@ -12693,15 +16832,17 @@
         this.viewType = 'Numbers';
       }
       parse(n) {
-        return getNth$3(this, n).map(parseNumber)
+        return getNth$3(this, n).map(parseNumber, [])
       }
       get(n) {
-        return getNth$3(this, n).map(parseNumber).map(o => o.num)
+        return getNth$3(this, n).map(parseNumber, []).map(o => o.num)
       }
       json(n) {
+        // a number selects the nth match, anything else is json options
+        const opts = typeof n === 'number' ? undefined : n;
         const doc = getNth$3(this, n);
         return doc.map(p => {
-          const json = p.toView().json(n)[0];
+          const json = p.toView().json(opts)[0];
           const parsed = parseNumber(p);
           json.number = {
             prefix: parsed.prefix,
@@ -12714,7 +16855,7 @@
       }
       /** any known measurement unit, for the number */
       units() {
-        return this.growRight('#Unit').match('#Unit$')
+        return this.growRight('#Unit+').match('#Unit+$')
       }
       /** return only ordinal numbers */
       isOrdinal() {
@@ -12725,112 +16866,86 @@
         return this.if('#Cardinal')
       }
 
-      /** convert to numeric form like '8' or '8th' */
+      /** convert to numeric form like '8' or '8º' */
       toNumber() {
-        const m = this.if('#TextValue');
-        const res = m.map(val => {
-          const obj = parseNumber(val);
+        return mutate(this, val => {
+          // leave 'tres cuartos' alone
+          if (!val.has('#TextValue') || val.has('#Fraction')) {
+            return val
+          }
+          const obj = parse(val);
           if (obj.num === null) {
             return val
           }
           const fmt = val.has('#Ordinal') ? 'Ordinal' : 'Cardinal';
-          const str = formatNumber(obj, fmt);
-          if (str) {
-            val.replaceWith(str, { tags: true });
-            val.tag('NumericValue');
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          // 'cincuenta por ciento' becomes '50 %'
+          return replace(val, obj, fmt, true)
+        })
       }
-      /** convert to numeric form like 'eight' or 'eighth' */
+      /** convert to text form like 'ocho' or 'octavo' */
       toText() {
-        const m = this;
-        const res = m.map(val => {
+        return mutate(this, val => {
           if (val.has('#TextValue')) {
             return val
           }
-          const obj = parseNumber(val);
-          if (obj.num === null) {
+          const obj = parse(val);
+          // there are no words for '3,5' or '1/2'
+          if (!Number.isInteger(obj.num)) {
             return val
           }
           const fmt = val.has('#Ordinal') ? 'TextOrdinal' : 'TextCardinal';
-          const str = formatNumber(obj, fmt);
-          if (str) {
-            val.replaceWith(str, { tags: true });
-            val.tag('TextValue');
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          return replace(val, obj, fmt)
+        })
       }
-      /** convert ordinal to cardinal form, like 'eight', or '8' */
+      /** convert ordinal to cardinal form, like 'ocho', or '8' */
       toCardinal() {
-        const m = this;
-        const res = m.map(val => {
+        return mutate(this, val => {
           if (!val.has('#Ordinal')) {
             return val
           }
-          const obj = parseNumber(val);
+          const obj = parse(val);
           if (obj.num === null) {
             return val
           }
           const fmt = val.has('#TextValue') ? 'TextCardinal' : 'Cardinal';
-          const str = formatNumber(obj, fmt);
-          if (str) {
-            val.replaceWith(str, { tags: true });
-            val.tag('Cardinal');
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          return replace(val, obj, fmt)
+        })
       }
-      /** convert cardinal to ordinal form, like 'eighth', or '8th' */
+      /** convert cardinal to ordinal form, like 'octavo', or '8º' */
       toOrdinal() {
-        const m = this;
-        const res = m.map(val => {
+        return mutate(this, val => {
           if (val.has('#Ordinal')) {
             return val
           }
-          const obj = parseNumber(val);
-          if (obj.num === null) {
+          const obj = parse(val);
+          // there is no ordinal for '1,5', 'tres cuartos' or '-5'
+          if (!Number.isInteger(obj.num) || obj.num < 1) {
+            return val
+          }
+          // ... or for an amount - '50%', '5€', '5km', 'cinco euros'
+          if (obj.prefix || obj.suffix || val.has('(#Percent|#Money)')) {
             return val
           }
           const fmt = val.has('#TextValue') ? 'TextOrdinal' : 'Ordinal';
-          const str = formatNumber(obj, fmt);
-          if (str) {
-            val.replaceWith(str, { tags: true });
-            val.tag('Ordinal');
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          return replace(val, obj, fmt)
+        })
       }
 
       /** return only numbers that are == n */
       isEqual(n) {
-        return this.filter((val) => {
-          const num = parseNumber(val).num;
-          return num === n
-        })
+        return this.filter(val => parseNumber(val).num === n)
       }
       /** return only numbers that are > n*/
       greaterThan(n) {
-        return this.filter((val) => {
-          const num = parseNumber(val).num;
-          return num > n
-        })
+        return this.filter(val => parseNumber(val).num > n)
       }
       /** return only numbers that are < n*/
       lessThan(n) {
-        return this.filter((val) => {
-          const num = parseNumber(val).num;
-          return num < n
-        })
+        return this.filter(val => parseNumber(val).num < n)
       }
       /** return only numbers > min and < max */
       between(min, max) {
-        return this.filter((val) => {
+        return this.filter(val => {
           const num = parseNumber(val).num;
           return num > min && num < max
         })
@@ -12840,74 +16955,54 @@
         if (n === undefined) {
           return this // don't bother
         }
-        if (typeof n === 'string') {
-          n = parseNumber(n).num;
+        n = toNum(this, n);
+        if (n === null) {
+          return this // not a number
         }
-        const m = this;
-        const res = m.map((val) => {
-          const obj = parseNumber(val);
+        return mutate(this, val => {
+          const obj = parse(val);
           obj.num = n;
-          if (obj.num === null) {
-            return val
-          }
           let fmt = val.has('#Ordinal') ? 'Ordinal' : 'Cardinal';
           if (val.has('#TextValue')) {
             fmt = val.has('#Ordinal') ? 'TextOrdinal' : 'TextCardinal';
           }
-          let str = formatNumber(obj, fmt);
-          // add commas to number
-          if (obj.hasComma && fmt === 'Cardinal') {
-            str = Number(str).toLocaleString();
-          }
-          if (str) {
-            val = val.not('#Currency');
-            val.replaceWith(str, { tags: true });
-            // handle plural/singular unit
-            // agreeUnits(agree, val, obj)
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          return replace(val, obj, fmt)
+        })
       }
       add(n) {
+        n = toNum(this, n);
         if (!n) {
           return this // don't bother
         }
-        if (typeof n === 'string') {
-          n = parseNumber(n).num;
-        }
-        const m = this;
-        const res = m.map((val) => {
-          const obj = parseNumber(val);
+        return mutate(this, val => {
+          const obj = parse(val);
           if (obj.num === null) {
             return val
           }
-          obj.num += n;
+          // avoid float noise - 0.1 + 0.2
+          obj.num = tidy(obj.num + n);
           let fmt = val.has('#Ordinal') ? 'Ordinal' : 'Cardinal';
           if (obj.isText) {
             fmt = val.has('#Ordinal') ? 'TextOrdinal' : 'TextCardinal';
           }
-          const str = formatNumber(obj, fmt);
-          if (str) {
-            val.replaceWith(str, { tags: true });
-            // handle plural/singular unit
-            // agreeUnits(agree, val, obj)
-          }
-          return val
-        });
-        return new Numbers(res.document, res.pointer)
+          return replace(val, obj, fmt)
+        })
       }
       /** decrease each number by n*/
-      subtract(n, agree) {
-        return this.add(n * -1, agree)
+      subtract(n) {
+        n = toNum(this, n);
+        if (!n) {
+          return this // don't bother
+        }
+        return this.add(n * -1)
       }
       /** increase each number by 1 */
-      increment(agree) {
-        return this.add(1, agree)
+      increment() {
+        return this.add(1)
       }
       /** decrease each number by 1 */
-      decrement(agree) {
-        return this.add(-1, agree)
+      decrement() {
+        return this.add(-1)
       }
       // overloaded - keep Numbers class
       update(pointer) {
@@ -12932,11 +17027,24 @@
   };
 
   var numbers = {
-    api: api$3
+    api: api$3,
+    // 'doscientas', 'veintiún', 'primera', 'tercer'
+    words,
+    // the shared european-numbers plugin reads '1.234,56' - these are our ordinals: '2ª', '3er', '1.º'
+    // .. and the currencies that follow a number - '1.500 pesos'
+    model: {
+      two: {
+        europeanNumbers: {
+          ordinal: '\\.?(?:[ºª°]|er)',
+          currencies: ['euro', 'euros', 'peso', 'pesos', 'dólar', 'dólares', 'dolar', 'dolares', 'libra', 'libras'],
+        },
+      },
+    },
   };
 
   const getNth$2 = (doc, n) => (typeof n === 'number' ? doc.eq(n) : doc);
 
+  // each determiner, and its plural
   const toPluralArt = {
     el: 'los',
     la: 'las',
@@ -12944,35 +17052,50 @@
     una: 'unas',
     mi: 'mis',
     tu: 'tus',
+    su: 'sus',
     nuestro: 'nuestros',
     nuestra: 'nuestras',
     vuestro: 'vuestros',
     vuestra: 'vuestras',
+    este: 'estos',
+    esta: 'estas',
+    ese: 'esos',
+    esa: 'esas',
+    aquel: 'aquellos',
+    aquella: 'aquellas'
   };
-  const toSingularArt = {
-    los: 'el',
-    las: 'la',
-    unos: 'un',
-    unas: 'una',
-    mis: 'mi',
-    tus: 'tu',
-    nuestros: 'nuestro',
-    nuestras: 'nuestra',
-    vuestros: 'vuestro',
-    vuestras: 'vuestra',
-  };
+  const toSingularArt = {};
+  Object.keys(toPluralArt).forEach((k) => {
+    toSingularArt[toPluralArt[k]] = k;
+  });
+  // 'el agua' is feminine - 'las aguas'
+  const female = { el: 'las', un: 'unas', las: 'el', unas: 'un' };
 
   // flip 'los' → 'el', etc
-  const swapArticle = function (m, mapping) {
+  const swapArticle = function (m, mapping, isEl) {
+    // 'del gato' ↔ 'de los gatos', 'al agua' ↔ 'a las aguas'
+    const isPlural = mapping === toPluralArt;
+    const prep = m.before(isPlural ? '(de|a) el$' : '(de|a) (los|las)$');
+    if (prep.found) {
+      const str = prep.text('normal');
+      const p = str.startsWith('a') ? 'a' : 'de';
+      if (isPlural) {
+        prep.replaceWith(p + (isEl ? ' las' : ' los'));
+      } else if (isEl || str.endsWith('los')) {
+        prep.replaceWith(p === 'a' ? 'al' : 'del');
+      } else {
+        prep.replaceWith(p + ' la');
+      }
+      return
+    }
     const art = m.before(`(${Object.keys(mapping).join('|')})$`);
     if (art.found) {
       const w = art.text('normal');
       if (mapping.hasOwnProperty(w)) {
-        art.replaceWith(mapping[w]);
+        art.replaceWith(isEl && female.hasOwnProperty(w) ? female[w] : mapping[w]);
       }
     }
   };
-
 
   const api$2 = function (View) {
     class Nouns extends View {
@@ -12982,12 +17105,13 @@
       }
       conjugate(n) {
         const methods = this.methods.two.transform.noun;
+        const lexicon = this.model.one.lexicon;
         return getNth$2(this, n).map(m => {
-          const str = m.text();
-          if (m.has('#PluralNoun')) {
+          const str = m.text('normal');
+          if (m.has('#Plural')) {
             return {
-              plural: str,
-              singular: methods.toSingular(str)
+              singular: methods.fromPlural(str, lexicon),
+              plural: str
             }
           }
           return {
@@ -12997,27 +17121,28 @@
         }, [])
       }
       isPlural(n) {
-        return getNth$2(this, n).if('#PluralNoun')
+        return getNth$2(this, n).if('#Plural')
       }
       toPlural(n) {
         const methods = this.methods.two.transform.noun;
-        getNth$2(this, n).ifNo('#Plural').forEach(m => {
+        getNth$2(this, n).ifNo('(#Plural|#Pronoun)').forEach(m => {
           const str = m.text('normal');
-          const plural = methods.toPlural(str);
-          m.replaceWith(plural);
+          m.replaceWith(methods.toPlural(str));
+          m.tag('Plural', 'toPlural');
           // flip article, too
-          swapArticle(m, toPluralArt);
+          swapArticle(m, toPluralArt, methods.takesEl(str));
         });
         return this
       }
       toSingular(n) {
         const methods = this.methods.two.transform.noun;
-        getNth$2(this, n).if('#Plural').forEach(m => {
-          const str = m.text('normal');
-          const singular = methods.toSingular(str);
+        const lexicon = this.model.one.lexicon;
+        getNth$2(this, n).if('#Plural').ifNo('#Pronoun').forEach(m => {
+          const singular = methods.fromPlural(m.text('normal'), lexicon);
           m.replaceWith(singular);
+          m.tag('Singular', 'toSingular');
           // flip article, too
-          swapArticle(m, toSingularArt);
+          swapArticle(m, toSingularArt, methods.takesEl(singular));
         });
         return this
       }
@@ -13037,16 +17162,17 @@
   const getNth$1 = (doc, n) => (typeof n === 'number' ? doc.eq(n) : doc);
 
   // get root form of adjective
-  const getRoot$1 = function (m, methods) {
+  const getRoot$2 = function (m, methods) {
     const str = m.text('normal');
+    const lexicon = m.model.one.lexicon;
     const isPlural = m.has('#PluralAdjective');
     const isFemale = m.has('#FemaleAdjective');
     if (isPlural && isFemale) {
-      return methods.fromFemalePlural(str)
+      return methods.fromFemalePlural(str, lexicon)
     } else if (isFemale) {
-      return methods.fromFemale(str)
+      return methods.fromFemale(str, lexicon)
     } else if (isPlural) {
-      return methods.toSingular(str)
+      return methods.toSingular(str, lexicon)
     }
     return str
   };
@@ -13060,7 +17186,7 @@
       conjugate(n) {
         const methods = this.methods.two.transform.adjective;
         return getNth$1(this, n).map(m => {
-          const str = getRoot$1(m, methods);
+          const str = getRoot$2(m, methods);
           return {
             male: str,
             female: methods.toFemale(str),
@@ -13080,6 +17206,276 @@
 
   var adjectives = {
     api: api$1,
+  };
+
+  // re-conjugate a verb-phrase into another tense, in-place
+  // 'yo hablo' -> 'yo hablé' -> 'yo hablaré'
+  //
+  // only the finite verb is changed - 'quiero ir' -> 'quise ir'
+  // and its grammatical person is kept - 'hablamos' -> 'hablaremos'
+  // spanish drops its subject pronouns, so the person is read from the verb itself
+
+  const personTags = {
+    FirstPerson: 'first',
+    SecondPerson: 'second',
+    ThirdPerson: 'third',
+    FirstPersonPlural: 'firstPlural',
+    SecondPersonPlural: 'secondPlural',
+    ThirdPersonPlural: 'thirdPlural',
+  };
+  const toPersonTag = Object.keys(personTags).reduce((h, k) => {
+    h[personTags[k]] = k;
+    return h
+  }, {});
+
+  const tenseTags = {
+    present: 'PresentTense',
+    past: 'PastTense',
+    imperfect: 'Imperfect',
+    future: 'FutureTense',
+    conditional: 'Conditional',
+  };
+
+  const subjects = {
+    yo: 'first',
+    tú: 'second',
+    él: 'third',
+    ella: 'third',
+    usted: 'third',
+    nosotros: 'firstPlural',
+    nosotras: 'firstPlural',
+    vosotros: 'secondPlural',
+    vosotras: 'secondPlural',
+    ellos: 'thirdPlural',
+    ellas: 'thirdPlural',
+    ustedes: 'thirdPlural',
+  };
+
+  // object-pronouns sit between the subject and its verb - 'yo no lo sé'
+  const clitics = new Set(['me', 'te', 'se', 'lo', 'la', 'le', 'los', 'las', 'les', 'nos', 'os']);
+  // other words allowed between a subject and its verb - 'yo nunca hablaba'
+  const fillers = new Set(['no', 'nunca', 'ya', 'también', 'tampoco', 'siempre', 'casi', 'solo', 'sólo', 'aún', 'todavía']);
+
+  // the preterites of 'ser' and 'ir' are identical - 'fui feliz' vs 'fui a casa'
+  const serOrIr = new Set(['fui', 'fuiste', 'fue', 'fuimos', 'fuisteis', 'fueron']);
+  const afterIr = new Set(['a', 'al', 'hacia', 'hasta', 'para', 'allí', 'allá', 'ahí']);
+
+  // verb-forms that are not an indicative tense
+  const skipTags = ['Infinitive', 'Gerund', 'Perfecto', 'Participle', 'Imperative', 'Subjunctive'];
+
+  const reflexives = new Set(['me', 'te', 'se', 'nos', 'os']);
+
+  const getRoot$1 = function (term, next, prev) {
+    const str = term.normal;
+    if (serOrIr.has(str) && next && (afterIr.has(next.normal) || next.tags.has('Infinitive'))) {
+      return 'ir'
+    }
+    // 'se fue', 'me fui' - 'irse' is to leave
+    if (serOrIr.has(str) && prev && reflexives.has(prev.normal)) {
+      return 'ir'
+    }
+    return term.root
+  };
+
+  const isInfinitive = function (str, lexicon) {
+    const tags = lexicon.hasOwnProperty(str) ? lexicon[str] : null;
+    return tags === 'Infinitive' || (Array.isArray(tags) && tags.includes('Infinitive'))
+  };
+
+  // which tense + person is this word?
+  const parseTerm = function (term, next, methods, lexicon, prev) {
+    const str = term.normal;
+    if (!term.tags.has('Verb') || clitics.has(str) || skipTags.some((tag) => term.tags.has(tag))) {
+      return null
+    }
+    const root = getRoot$1(term, next, prev);
+    if (!root) {
+      return null
+    }
+    // the existential 'hay un gato'
+    if (str === 'hay') {
+      return { root, hits: [{ tense: 'present', person: 'third' }] }
+    }
+    // find the word in its own conjugation table
+    // no root was found for this one
+    // the tagger gives some verbs no tense, and so no root - 'sabe', 'pude'
+    if (root === str) {
+      return methods.lookup(str, { isVerb: (inf) => isInfinitive(inf, lexicon) })
+    }
+    const hits = methods.findHits(str, root);
+    if (hits.length > 0) {
+      return { root, hits }
+    }
+    // otherwise, trust the tagger
+    // most-specific first - an #Imperfect is also a #PastTense
+    const tense = ['imperfect', 'conditional', 'future', 'past', 'present'].find((k) => term.tags.has(tenseTags[k]));
+    if (!tense) {
+      return null
+    }
+    const tag = Object.keys(personTags).find((k) => term.tags.has(k));
+    const found = tag ? [personTags[tag]] : ['first', 'third'];
+    return { root, hits: found.map((person) => ({ tense, person })) }
+  };
+
+  // look backwards for a subject-pronoun - 'yo no lo [sé]'
+  const getSubject = function (terms, i) {
+    for (let k = i - 1; k >= 0; k -= 1) {
+      const str = terms[k].normal;
+      if (subjects.hasOwnProperty(str)) {
+        return subjects[str]
+      }
+      if (!clitics.has(str) && !fillers.has(str)) {
+        return null
+      }
+    }
+    return null
+  };
+
+  // 'hablaba' is both first and third person
+  const choosePerson = function (hits, term, terms, i) {
+    const found = hits.map((o) => o.person).filter((p, k, arr) => arr.indexOf(p) === k);
+    if (found.length === 1) {
+      return found[0]
+    }
+    const tag = Object.keys(personTags).find((k) => term.tags.has(k));
+    if (tag && found.includes(personTags[tag])) {
+      return personTags[tag]
+    }
+    const subj = getSubject(terms, i);
+    if (subj && found.includes(subj)) {
+      return subj
+    }
+    return found.includes('third') ? 'third' : found[0]
+  };
+
+  // 'Hablo' -> 'Hablé'
+  const matchCase = function (str, term) {
+    const orig = term.text || '';
+    if (orig.length > 1 && orig === orig.toUpperCase() && orig !== orig.toLowerCase()) {
+      return str.toUpperCase()
+    }
+    if (orig && orig[0] !== orig[0].toLowerCase()) {
+      return str[0].toUpperCase() + str.slice(1)
+    }
+    return str
+  };
+
+  // 'comido', and also 'estado' - which the tagger calls a copula
+  const isParticiple = function (term, methods) {
+    if (term.tags.has('Perfecto') || term.tags.has('Participle')) {
+      return true
+    }
+    return Boolean(term.root) && term.root !== term.normal && methods.toPerfecto(term.root) === term.normal
+  };
+
+  // returns the (possibly shorter) pointer of the new verb-phrase
+  const convertOne = function (vb, want, methods, lexicon) {
+    const ptr = vb.fullPointer[0];
+    if (!ptr) {
+      return null
+    }
+    vb.compute('root');
+    const [n, start, end] = ptr;
+    const same = [n, start, end];
+    const terms = vb.document[n];
+    // the first conjugated verb in the phrase is the finite one
+    let index = null;
+    let parsed = null;
+    for (let i = start; i < end; i += 1) {
+      parsed = parseTerm(terms[i], terms[i + 1], methods, lexicon, terms[i - 1]);
+      if (parsed) {
+        index = i;
+        break
+      }
+    }
+    if (!parsed) {
+      return same
+    }
+    const term = terms[index];
+    const tenses = parsed.hits.map((o) => o.tense);
+    // the conditional is a mood, not a tense - 'hablaría'
+    if (tenses.every((t) => t === 'conditional')) {
+      return same
+    }
+    const person = choosePerson(parsed.hits, term, terms, index);
+    let root = parsed.root;
+    let len = 1;
+    const next = terms[index + 1];
+    const isPerfect = root === 'haber' && Boolean(next) && index + 1 < end && isParticiple(next, methods);
+    if (isPerfect) {
+      // 'he comido' and 'había comido' are already in the past
+      if (want === 'past') {
+        return same
+      }
+      // 'habré comido' is already in the future
+      if (want === 'future' && tenses.includes('future')) {
+        return same
+      }
+      // collapse it to a simple tense - 'he comido' -> 'como'
+      root = next.root;
+      len = 2;
+    } else if (tenses.includes(want) || (want === 'past' && tenses.includes('imperfect'))) {
+      // already there
+      return same
+    }
+    let str = methods.table(root, [want])[want][person];
+    // existential - 'había un gato' -> 'hay un gato'
+    if (root === 'haber' && want === 'present' && person === 'third' && !isPerfect) {
+      str = 'hay';
+    }
+    if (!str) {
+      return same
+    }
+    str = matchCase(str, term);
+    const m = vb.update([[n, index, index + len]]);
+    m.replaceWith(str);
+    // the new word may not be in our lexicon
+    vb.update([[n, index, index + 1]]).tag(['Verb', tenseTags[want], toPersonTag[person]], 'to-' + want);
+    return [n, start, end - (len - 1)]
+  };
+
+  // a verb-phrase can hold two clauses - 'la mujer que [canta es] mi tía', 'donde [vivo, nieva]'
+  // so give each conjugated verb a phrase of its own
+  const convertEach = function (vb, want, methods, lexicon) {
+    const ptr = vb.fullPointer[0];
+    if (!ptr) {
+      return null
+    }
+    vb.compute('root');
+    const [n, start, end] = ptr;
+    const terms = vb.document[n];
+    const found = [];
+    for (let i = start; i < end; i += 1) {
+      if (parseTerm(terms[i], terms[i + 1], methods, lexicon, terms[i - 1])) {
+        found.push(i);
+      }
+    }
+    if (found.length < 2) {
+      return convertOne(vb, want, methods, lexicon)
+    }
+    // last one first, so that the indexes before it stay true
+    let shrink = 0;
+    for (let k = found.length - 1; k >= 0; k -= 1) {
+      const from = k === 0 ? start : found[k];
+      const to = k === found.length - 1 ? end : found[k + 1];
+      const res = convertOne(vb.update([[n, from, to]]), want, methods, lexicon);
+      shrink += res ? to - res[2] : 0;
+    }
+    return [n, start, end - shrink]
+  };
+
+  const convertTo = function (view, want) {
+    const methods = view.methods.two.transform.verb;
+    // replacing a word orphans the pointer that held it, so rebuild them as we go
+    const lexicon = view.model.one.lexicon;
+    const ptrs = [];
+    view.forEach((vb) => {
+      const ptr = convertEach(vb, want, methods, lexicon);
+      if (ptr) {
+        ptrs.push(ptr);
+      }
+    });
+    return view.update(ptrs)
   };
 
   const getNth = (doc, n) => (typeof n === 'number' ? doc.eq(n) : doc);
@@ -13114,6 +17510,24 @@
           }
         }, [])
       }
+      /** 'hablo' -> 'hablé' (pretérito) */
+      toPastTense(n) {
+        return convertTo(getNth(this, n), 'past')
+      }
+      /** 'hablé' -> 'hablo' */
+      toPresentTense(n) {
+        return convertTo(getNth(this, n), 'present')
+      }
+      /** 'hablo' -> 'hablaré' */
+      toFutureTense(n) {
+        return convertTo(getNth(this, n), 'future')
+      }
+      // overloaded - keep Verb class
+      update(pointer) {
+        const m = new Verbs(this.document, pointer);
+        m._cache = this._cache;
+        return m
+      }
     }
 
     View.prototype.verbs = function (n) {
@@ -13127,17 +17541,63 @@
     api,
   };
 
-  var version = '0.3.2';
+  var version = '0.4.0';
+
+  // spanish word-rules for .clauses() - the method itself comes from compromise/shared
+  const clauses = {
+    // a comma, but not a clause break
+    notClause: [
+      '@hasComma (y|e|o|u) .', // grande, y fuerte
+    ],
+    // split a clause after these
+    splitAfter: [
+      '^#Pron (dijo|dice)', // él dijo
+    ],
+    // split a clause before these
+    splitBefore: [
+      '(dijo|dice) #Prop$',
+      '. . si .{4}', // ... si fuera así
+      'y mientras',
+      'mientras que',
+      'ahora que',
+      'desde que',
+      'hasta que',
+      'aunque',
+      '(incluso|aun) (si|cuando)',
+      'como si',
+      '(cuyo|cuya|cuyos|cuyas)', // whose
+    ],
+    // split a clause before the [captured] word
+    splitBeforeGroup: [
+      '#Verb .* [pero] .* #Verb', // es bueno pero es ..
+      'si .{2,9} [entonces] .', // si es esto entonces aquello
+    ],
+  };
+
+  var clauseRules = {
+    model: { three: { clauses } },
+  };
 
   nlp.plugin(tokenizer);
   nlp.plugin(tagset);
   nlp.plugin(lexicon);
   nlp.plugin(preTagger);
+  // tags '1.234,56' and '5,30€' from their raw text
+  nlp.plugin(europeanNumbers);
+  nlp.plugin(leftRight);
   nlp.plugin(postTagger);
   nlp.plugin(nouns);
   nlp.plugin(adjectives);
   nlp.plugin(verbs);
   nlp.plugin(numbers);
+
+  // language-neutral plugins, shared with compromise
+  nlp.plugin(lazy$1); // nlp.lazy() - only tags the sentences that may match
+  nlp.plugin(misc$1); // .parentheses(), .quotations(), .acronyms(), .emails() ...
+  nlp.plugin(clauses$1); // .clauses() - split on punctuation, and our rules below
+  nlp.plugin(clauseRules);
+  nlp.plugin(topics); // .people(), .places(), .organizations(), .topics()
+  nlp.plugin(plugin); // .redact()
 
 
   const es = function (txt, lex) {

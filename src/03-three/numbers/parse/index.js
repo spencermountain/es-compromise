@@ -1,58 +1,44 @@
-import fromText from './fromText.js'
+import scan from './fromText.js'
 
-const fromNumber = function (m) {
-  let str = m.text('normal').toLowerCase()
-  str = str.replace(/(e|er)$/, '')
-  let hasComma = false
-  if (/,/.test(str)) {
-    hasComma = true
-    str = str.replace(/,/g, '')
+// floating-point noise - 0.1 + 0.2 - but a whole number is already exact
+const tidy = num => (Number.isInteger(num) ? num : Number(num.toPrecision(15)))
+
+// read digits with the shared european-numbers plugin - '1.234,56', '-5', '3,5%'
+const fromNumber = function (terms, m) {
+  const { read } = m.methods.two.europeanNumbers
+  const locale = m.model.two.europeanNumbers
+  const pre = terms[0].pre
+  // thousands may be split-up by a space - '1 000'
+  const res = read(terms.map(t => t.text).join(' '), pre, locale)
+  if (res.num !== null || terms.length === 1) {
+    return res
   }
-  // get prefix/suffix
-  const arr = str.split(/([0-9.,]*)/)
-  let [prefix, num] = arr
-  let suffix = arr.slice(2).join('')
-  if (num !== '' && m.length < 2) {
-    num = Number(num || str)
-    //ensure that num is an actual number
-    if (typeof num !== 'number') {
-      num = null
-    }
-    // strip an ordinal off the suffix
-    if (suffix === 'e' || suffix === 'er') {
-      suffix = ''
-    }
-  }
-  return {
-    hasComma,
-    prefix,
-    num,
-    suffix,
-  }
+  return read(terms[0].text, pre, locale)
 }
 
 const parseNumber = function (m) {
   const terms = m.docs[0]
-  let num = null //eslint-disable-line no-useless-assignment
-  let prefix = ''
-  let suffix = ''
-  let hasComma = false
-  const isText = m.has('#TextValue')
-  if (isText) {
-    num = fromText(terms)
-  } else {
-    const res = fromNumber(m)
-    prefix = res.prefix
-    suffix = res.suffix
-    num = res.num
-    hasComma = res.hasComma
+  const found = scan(terms)[0] || { num: null }
+  let res = { num: found.num, prefix: '', suffix: '', hasComma: false }
+  // any digits come first - '2,5 millones'
+  if (found.digits) {
+    res = fromNumber(terms.slice(found.digits[0], found.digits[1]), m)
+    if (res.num !== null) {
+      // '2,5 millones' is 2.5 * 1,000,000
+      res.num = tidy(res.num * found.mult) * (found.neg ? -1 : 1)
+    }
   }
   return {
-    hasComma,
-    prefix,
-    num,
-    suffix,
-    isText,
+    hasComma: res.hasComma,
+    prefix: res.prefix,
+    num: res.num,
+    suffix: res.suffix,
+    // how the digits were written
+    decimal: res.decimal,
+    group: res.group,
+    // '.º', 'ª' or 'er'
+    ordinal: res.ordinal || null,
+    isText: m.has('#TextValue'),
     isOrdinal: m.has('#Ordinal'),
     isFraction: m.has('#Fraction'),
     isMoney: m.has('#Money'),
